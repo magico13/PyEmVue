@@ -71,6 +71,26 @@ VALID_EVSE_CONTROL_COMMANDS: tuple[str, ...] = (
     "CHARGE_AT_FULL_POWER",
 )
 
+# Maps legacy Unit enum members, enum names, and legacy values to V1 /v1/customers/devices/usages energy_unit query strings.
+_V1_ENERGY_UNIT_MAP: dict[Union[Unit, str], str] = {
+    Unit.VOLTS: "VOLTAGE",
+    "VOLTS": "VOLTAGE",
+    "Voltage": "VOLTAGE",
+    "VOLTAGE": "VOLTAGE",
+    Unit.KWH: "KILOWATT_HOURS",
+    "KWH": "KILOWATT_HOURS",
+    "KilowattHours": "KILOWATT_HOURS",
+    "KILOWATT_HOURS": "KILOWATT_HOURS",
+    Unit.AMPHOURS: "AMP_HOURS",
+    "AMPHOURS": "AMP_HOURS",
+    "AmpHours": "AMP_HOURS",
+    "AMP_HOURS": "AMP_HOURS",
+    Unit.USD: "DOLLARS",
+    "USD": "DOLLARS",
+    "Dollars": "DOLLARS",
+    "DOLLARS": "DOLLARS",
+}
+
 API_MAINTENANCE = (
     "https://s3.amazonaws.com/com.emporiaenergy.manual.ota/maintenance/maintenance.json"
 )
@@ -315,8 +335,8 @@ class PyEmVue(object):
         self,
         device_gids: list[Union[int, str]],
         instant: Optional[datetime.datetime] = None,
-        scale: str = "SECOND",
-        energy_unit: str = "KILOWATT_HOURS",
+        scale: Union[Scale, str] = "SECOND",
+        energy_unit: Union[Unit, str] = "KILOWATT_HOURS",
     ) -> dict[int, VueUsageDevice]:
         """Returns a dictionary of VueUsageDevice with the usage of the devices over the specified scale from the V1 API."""
         auth = self.auth_v1 or self.auth
@@ -333,15 +353,11 @@ class PyEmVue(object):
         else:
             scale_val = str(scale)
 
-        if hasattr(energy_unit, "name"):
-            if energy_unit == Unit.VOLTS:
-                unit_val = "VOLTAGE"
-            elif energy_unit == Unit.KWH:
-                unit_val = "KILOWATT_HOURS"
-            else:
-                unit_val = energy_unit.name
-        else:
-            unit_val = str(energy_unit)
+        unit_val = _V1_ENERGY_UNIT_MAP.get(energy_unit)
+        if unit_val is None:
+            unit_val = (
+                energy_unit.name if hasattr(energy_unit, "name") else str(energy_unit)
+            )
 
         if isinstance(device_gids, (str, int)):
             gids_str = str(device_gids)
@@ -764,7 +780,11 @@ class PyEmVue(object):
         Tokens stored in the file are updated when they expire.
         """
         # try to pull data out of the token storage file if present
-        self.username = username.lower() if username else None
+        self.username = (
+            username.strip().lower()
+            if isinstance(username, str) and username.strip()
+            else None
+        )
         if token_storage_file:
             self.token_storage_file = token_storage_file
         if not password and not id_token and token_storage_file:
@@ -795,9 +815,14 @@ class PyEmVue(object):
             token_updater=self._store_tokens,
         )
 
+        not_authorized_exc = (
+            (self.auth.cognito.client.exceptions.NotAuthorizedException,)
+            if self.auth.cognito is not None
+            else ()
+        )
         try:
             self.auth.refresh_tokens()
-        except self.auth.cognito.client.exceptions.NotAuthorizedException as ex:
+        except not_authorized_exc:
             return False
 
         if self.auth.tokens:
@@ -812,9 +837,14 @@ class PyEmVue(object):
                 token_updater=self._store_tokens,
                 as_bearer=True,
             )
+            not_authorized_exc_v1 = (
+                (self.auth_v1.cognito.client.exceptions.NotAuthorizedException,)
+                if self.auth_v1.cognito is not None
+                else ()
+            )
             try:
                 self.auth_v1.refresh_tokens()
-            except self.auth_v1.cognito.client.exceptions.NotAuthorizedException:
+            except not_authorized_exc_v1:
                 return False
 
             self.customer = self.get_customer_details()
