@@ -1,0 +1,41 @@
+{
+  "start": "2026-11-02T12:00:00Z",
+  "end": "2026-11-02T12:03:00Z",
+  "scale": "MINUTE",
+  "energy_unit": "KILOWATT_HOURS",
+  "device_usage_series": [
+    {
+      "device_id": "parent",
+      "channel_usage_series": [
+        {
+          "device_id": "child",
+          "channel_id": "Branch_2",
+          "built_in": false,
+          "usages": [
+            {
+              "value": 0.05,
+              "percentage": 12.5,
+              "raw_usage": 0.05,
+              "included_in_total_usage": true
+            },
+            null,
+            {
+              "value": -0.25,
+              "attribute": "GAP_FILLED"
+            }
+          ]
+        },
+        {
+          "device_id": "parent",
+          "channel_id": "Mains",
+          "built_in": true,
+          "usages": [
+            {"value": 0.12},
+            {"value": 0.13, "attribute": "PARTIAL"},
+            {"value": null, "attribute": "MISSING"}
+          ]
+        }
+      ]
+    }
+  ]
+}

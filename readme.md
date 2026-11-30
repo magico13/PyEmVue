@@ -294,6 +294,30 @@ Gets the usage in the scale and unit provided over the given time range. Returns
 - **scale**: The time scale to check the usage over.
 - **unit**: The unit of measurement.
 
+### Get usage timeseries (V1 API)
+
+```python
+import datetime
+from pyemvue import PyEmVue
+
+vue = PyEmVue()
+vue.login(username='you@email.com', password='password')
+
+end = datetime.datetime.now(datetime.timezone.utc)
+start = end - datetime.timedelta(minutes=15)
+series = vue.get_usage_timeseries(
+    device_ids=[device.device_id for device in vue.get_devices_v1()],
+    start=start,
+    end=end,
+    scale='MINUTE',
+    energy_unit='KILOWATT_HOURS',
+)
+
+for device in series.device_usage_series:
+    for channel in device.channel_usage_series:
+        print(channel.channel_id, [point.value for point in channel.usages])
+```
+
 ### Toggle outlets
 
 ```python
