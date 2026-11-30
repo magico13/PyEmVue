@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 from dataclasses import dataclass, field
+import inspect
 import datetime
 import json
 import logging
@@ -279,12 +280,18 @@ class EmporiaStreamClient:
             headers["Authorization"] = f"Bearer {token}"
         return headers
 
-    def _refresh_tokens(self) -> None:
-        """Refresh auth tokens via Auth or PyEmVue."""
-        if self._vue and hasattr(self._vue, "auth_v1") and self._vue.auth_v1:
-            self._vue.auth_v1.refresh_tokens()
-        elif self.auth and hasattr(self.auth, "refresh_tokens"):
-            self.auth.refresh_tokens()
+    async def _refresh_tokens(self) -> None:
+        """Refresh credentials without blocking the event loop."""
+        if self._vue and getattr(self._vue, "auth_v1", None):
+            refresh = self._vue.auth_v1.refresh_tokens
+        elif self.auth:
+            refresh = self.auth.refresh_tokens
+        else:
+            return
+        if inspect.iscoroutinefunction(refresh):
+            await refresh()
+        else:
+            await asyncio.to_thread(refresh)
 
     @staticmethod
     def parse_sse_lines(lines: list[str]) -> list[DeviceStatusDelta]:
@@ -335,7 +342,6 @@ class EmporiaStreamClient:
     async def listen(self) -> AsyncIterator[DeviceStatusDelta]:
         """Asynchronously stream status events with automatic reconnect and 401 token refresh."""
         self._running = True
-        loop = asyncio.get_running_loop()
         retry_delay = self.initial_retry_delay
 
         if self._session is None:
@@ -364,7 +370,7 @@ class EmporiaStreamClient:
                             _LOGGER.info(
                                 "Emporia stream received 401 Unauthorized; refreshing tokens..."
                             )
-                            await loop.run_in_executor(None, self._refresh_tokens)
+                            await self._refresh_tokens()
                             retry_delay = self.initial_retry_delay
                             continue
 

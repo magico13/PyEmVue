@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import datetime
 from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
 
 from pyemvue.customer import Customer
+from pyemvue.pyemvue import PyEmVue
 from pyemvue.device import (
     ChannelType,
     ChargerDevice,
@@ -271,3 +275,49 @@ def test_vue_usage_device_parsing() -> None:
     assert "1" in dev_usage.channels
     assert dev_usage.channels["1"].usage == -1.25
     assert dev_usage.channels["1"].percentage == 49.2
+
+
+@pytest.mark.parametrize(
+    ("body", "payload"),
+    [("", None), ("null", None), ("{}", {}), ("[]", [])],
+)
+def test_get_devices_status_empty_payload(body: str, payload: Any) -> None:
+    vue = PyEmVue()
+    response = MagicMock()
+    response.text = body
+    response.json.return_value = payload
+    vue.auth_v1 = MagicMock()
+    vue.auth_v1.request.return_value = response
+
+    assert vue.get_devices_status() == ([], [])
+
+
+def test_get_devices_status_updates_first_matching_device() -> None:
+    vue = PyEmVue()
+    response = MagicMock()
+    response.text = "non-empty"
+    response.json.return_value = {
+        "devices_connected": [
+            {
+                "deviceGid": 17,
+                "deviceId": "current",
+                "connected": True,
+                "offlineSince": "2026-01-01T00:00:00Z",
+            }
+        ],
+        "outlets": [{"device_gid": 22, "outlet_on": False}],
+        "evses": [{"device_gid": 23, "charger_on": True}],
+    }
+    vue.auth_v1 = MagicMock()
+    vue.auth_v1.request.return_value = response
+    devices = [VueDevice(gid=17), VueDevice(gid=17)]
+
+    outlets, chargers = vue.get_devices_status(devices)
+
+    assert (outlets[0].device_gid, outlets[0].outlet_on) == (22, False)
+    assert (chargers[0].device_gid, chargers[0].charger_on) == (23, True)
+    assert devices[0].connected is True
+    assert devices[0].device_id == "current"
+    assert devices[0].offline_since == "2026-01-01T00:00:00Z"
+    assert devices[1].connected is False
+    assert devices[1].device_id == ""

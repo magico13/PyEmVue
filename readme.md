@@ -437,6 +437,30 @@ for vehicle in vehicles:
     print(f'\t{vehicleStatus.vehicle_gid} {vehicleStatus.vehicle_state} - Charging: {vehicleStatus.charging_state} Battery level: {vehicleStatus.battery_level}')
 ```
 
+### Async monitoring
+
+```python
+import asyncio
+from getpass import getpass
+
+from pyemvue import AsyncPyEmVue
+
+
+async def main():
+    async with AsyncPyEmVue() as vue:
+        await vue.login(
+            username=input("Emporia email: "),
+            password=getpass("Emporia password: "),
+        )
+        for device in await vue.get_devices_v1():
+            print(device.device_name, device.device_gid)
+
+
+asyncio.run(main())
+```
+
+The async client uses non-blocking HTTP for Cognito login, token refresh, device discovery, status, and usage reads. It returns the same device and usage models as the synchronous client, which remains available.
+
 ## Migration Guide (`v0.18.x` / `v0.19.x`)
 
 This section documents breaking API changes introduced in `v0.18.x` and `v0.19.x` to help downstream scripts and integrations migrate cleanly.

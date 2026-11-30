@@ -24,6 +24,8 @@ from pyemvue.device import (
     MonthlyPeakDemand,
     PeakDemandLoad,
     VueDevice,
+    link_v1_devices,
+    parse_device_status,
     VueSite,
     OutletDevice,
     VueDeviceChannel,
@@ -143,72 +145,7 @@ class PyEmVue(object):
             for dev in raw_devices:
                 devices.append(VueDevice().from_json_dictionary(dev))
 
-        # Post-parse tree linking pass:
-        # Resolve parent_device_id -> parent_device_gid, parent_device_gid -> parent_device_id, and parent.children
-        devices_by_id: dict[str, VueDevice] = {
-            d.device_id: d for d in devices if d.device_id
-        }
-        devices_by_gid: dict[int, VueDevice] = {
-            d.device_gid: d for d in devices if d.device_gid
-        }
-
-        for d in devices:
-            parent = None
-            if d.parent_device_id and d.parent_device_id in devices_by_id:
-                parent = devices_by_id[d.parent_device_id]
-                if not d.parent_device_gid:
-                    d.parent_device_gid = parent.device_gid
-            elif d.parent_device_gid and d.parent_device_gid in devices_by_gid:
-                parent = devices_by_gid[d.parent_device_gid]
-                if not d.parent_device_id:
-                    d.parent_device_id = parent.device_id
-
-            if parent:
-                # Map parent_channel_id -> parent_channel_num if channel number is missing
-                if d.parent_channel_id and not d.parent_channel_num:
-                    if parent.channels:
-                        for ch in parent.channels:
-                            if (
-                                ch.channel_id
-                                and ch.channel_id.lower() == d.parent_channel_id.lower()
-                            ):
-                                d.parent_channel_num = ch.channel_num
-                                break
-                            if (
-                                ch.channel_num
-                                and ch.channel_num.lower()
-                                == d.parent_channel_id.lower()
-                            ):
-                                d.parent_channel_num = ch.channel_num
-                                break
-                    if not d.parent_channel_num:
-                        if d.parent_channel_id == "Mains":
-                            d.parent_channel_num = "1,2,3"
-                        elif d.parent_channel_id.startswith("Branch_"):
-                            d.parent_channel_num = d.parent_channel_id.split("_")[1]
-                        else:
-                            d.parent_channel_num = d.parent_channel_id
-
-                # Map parent_channel_num -> parent_channel_id if channel id is missing
-                elif (
-                    d.parent_channel_num and not d.parent_channel_id and parent.channels
-                ):
-                    for ch in parent.channels:
-                        if (
-                            ch.channel_num
-                            and ch.channel_num.lower() == d.parent_channel_num.lower()
-                        ):
-                            d.parent_channel_id = ch.channel_id
-                            break
-
-                if d not in parent.children:
-                    parent.children.append(d)
-
-        if not include_channels:
-            for d in devices:
-                d.channels = []
-
-        return devices
+        return link_v1_devices(devices, include_channels)
 
     def get_sites(self) -> list[VueSite]:
         """Get all configured sites for the customer."""
@@ -498,44 +435,9 @@ class PyEmVue(object):
         """Gets the list of outlets and chargers. If device list is provided, updates the connected status on each device."""
         response = (self.auth_v1 or self.auth).request("get", API_GET_STATUS)
         response.raise_for_status()
-        chargers: list[EVSEDevice] = []
-        outlets: list[OutletDevice] = []
-        if response.text:
-            j = response.json()
-            if not j:
-                return (outlets, chargers)
-            evses_raw = j.get("evses") or j.get("evChargers") or []
-            for raw_charger in evses_raw:
-                chargers.append(EVSEDevice().from_json_dictionary(raw_charger))
-            outlets_raw = j.get("outlets") or []
-            for raw_outlet in outlets_raw:
-                outlets.append(OutletDevice().from_json_dictionary(raw_outlet))
-            devices_conn = j.get("devices_connected") or j.get("devicesConnected") or []
-            if device_list and devices_conn:
-                for raw_device_data in devices_conn:
-                    if not raw_device_data:
-                        continue
-                    gid = raw_device_data.get("device_gid") or raw_device_data.get(
-                        "deviceGid"
-                    )
-                    if gid:
-                        for device in device_list:
-                            if device.device_gid == gid:
-                                if "device_id" in raw_device_data:
-                                    device.device_id = raw_device_data["device_id"]
-                                elif "deviceId" in raw_device_data:
-                                    device.device_id = raw_device_data["deviceId"]
-                                device.connected = raw_device_data.get(
-                                    "connected", device.connected
-                                )
-                                offline = raw_device_data.get(
-                                    "offline_since"
-                                ) or raw_device_data.get("offlineSince")
-                                if offline is not None:
-                                    device.offline_since = offline
-                                break
-
-        return (outlets, chargers)
+        return parse_device_status(
+            (response.json() or {}) if response.text else {}, device_list
+        )
 
     def get_evses(self, device_ids: list[str]) -> list[EVSEDevice]:
         """Gets the details for the specified EVSEs."""
