@@ -8,7 +8,13 @@ from dateutil import tz
 
 
 class VueDevice(object):
-    def __init__(self, gid=0, manId="", modelNum="", firmwareVersion=""):
+    def __init__(
+        self,
+        gid: int = 0,
+        manId: str = "",
+        modelNum: str = "",
+        firmwareVersion: str = "",
+    ) -> None:
         self.device_id: str = ""
         self.device_gid: int = gid
         self.manufacturer_id = manId
@@ -1270,7 +1276,7 @@ class VehicleStatus(object):
 
 
 class VueSite(object):
-    def __init__(self):
+    def __init__(self) -> None:
         self.site_gid: int = 0
         self.display_name: str = ""
         self.latitude: float = 0.0
@@ -1327,7 +1333,7 @@ class VueSite(object):
 
 
 class ChannelDevice(object):
-    def __init__(self):
+    def __init__(self) -> None:
         self.device_gid: int = 0
         self.device_id: str = ""
         self.channels: list[Channel] = []
@@ -1647,3 +1653,109 @@ class EnergyMonitorPeakDemand(object):
             "demand_goal_kwatts": self.demand_goal_kwatts,
             "loads": [ld.as_dictionary() for ld in self.loads],
         }
+
+
+def link_v1_devices(
+    devices: list[VueDevice], include_channels: bool = True
+) -> list[VueDevice]:
+    # Post-parse tree linking pass:
+    # Resolve parent_device_id -> parent_device_gid, parent_device_gid -> parent_device_id, and parent.children
+    devices_by_id: dict[str, VueDevice] = {
+        d.device_id: d for d in devices if d.device_id
+    }
+    devices_by_gid: dict[int, VueDevice] = {
+        d.device_gid: d for d in devices if d.device_gid
+    }
+
+    for d in devices:
+        parent = None
+        if d.parent_device_id and d.parent_device_id in devices_by_id:
+            parent = devices_by_id[d.parent_device_id]
+            if not d.parent_device_gid:
+                d.parent_device_gid = parent.device_gid
+        elif d.parent_device_gid and d.parent_device_gid in devices_by_gid:
+            parent = devices_by_gid[d.parent_device_gid]
+            if not d.parent_device_id:
+                d.parent_device_id = parent.device_id
+
+        if parent:
+            # Map parent_channel_id -> parent_channel_num if channel number is missing
+            if d.parent_channel_id and not d.parent_channel_num:
+                if parent.channels:
+                    for ch in parent.channels:
+                        if (
+                            ch.channel_id
+                            and ch.channel_id.lower() == d.parent_channel_id.lower()
+                        ):
+                            d.parent_channel_num = ch.channel_num
+                            break
+                        if (
+                            ch.channel_num
+                            and ch.channel_num.lower() == d.parent_channel_id.lower()
+                        ):
+                            d.parent_channel_num = ch.channel_num
+                            break
+                if not d.parent_channel_num:
+                    if d.parent_channel_id == "Mains":
+                        d.parent_channel_num = "1,2,3"
+                    elif d.parent_channel_id.startswith("Branch_"):
+                        d.parent_channel_num = d.parent_channel_id.split("_")[1]
+                    else:
+                        d.parent_channel_num = d.parent_channel_id
+
+            # Map parent_channel_num -> parent_channel_id if channel id is missing
+            elif d.parent_channel_num and not d.parent_channel_id and parent.channels:
+                for ch in parent.channels:
+                    if (
+                        ch.channel_num
+                        and ch.channel_num.lower() == d.parent_channel_num.lower()
+                    ):
+                        d.parent_channel_id = ch.channel_id
+                        break
+
+            if d not in parent.children:
+                parent.children.append(d)
+
+    if not include_channels:
+        for d in devices:
+            d.channels = []
+
+    return devices
+
+
+def parse_device_status(
+    data: dict[str, Any], device_list: Optional[list[VueDevice]] = None
+) -> tuple[list[OutletDevice], list[EVSEDevice]]:
+    """Parse status and update discovered device connectivity."""
+    chargers = [
+        EVSEDevice().from_json_dictionary(item)
+        for item in (data.get("evses") or data.get("evChargers") or [])
+    ]
+    outlets = [
+        OutletDevice().from_json_dictionary(item)
+        for item in (data.get("outlets") or [])
+    ]
+
+    if device_list:
+        devices_by_gid = {}
+        for device in device_list:
+            devices_by_gid.setdefault(device.device_gid, device)
+        for raw in data.get("devices_connected") or data.get("devicesConnected") or []:
+            if not raw:
+                continue
+            gid = raw.get("device_gid") or raw.get("deviceGid")
+            if not gid:
+                continue
+            device = devices_by_gid.get(gid)
+            if device is None:
+                continue
+            if "device_id" in raw:
+                device.device_id = raw["device_id"]
+            elif "deviceId" in raw:
+                device.device_id = raw["deviceId"]
+            device.connected = raw.get("connected", device.connected)
+            offline = raw.get("offline_since") or raw.get("offlineSince")
+            if offline is not None:
+                device.offline_since = offline
+
+    return outlets, chargers
