@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 from typing import Any, Optional
 
@@ -713,6 +714,77 @@ class SimulatorState(object):
             "scale": scale,
             "energy_unit": "VOLTAGE" if is_voltage else energy_unit,
             "device_usages": device_usages,
+        }
+
+    def get_usage_timeseries_v1(
+        self,
+        device_ids: Optional[str],
+        start: datetime.datetime,
+        end: datetime.datetime,
+        scale: str,
+        energy_unit: str,
+    ) -> dict[str, Any]:
+        """Build positional samples using the configured simulator power values."""
+        interval_seconds = {
+            "SECOND": 1,
+            "MINUTE": 60,
+            "FIFTEEN_MINUTES": 900,
+            "HOUR": 3600,
+        }.get(scale)
+        if interval_seconds is None:
+            raise ValueError(f"Unsupported timeseries scale: {scale}")
+        if end < start:
+            raise ValueError("end cannot precede start")
+
+        duration = (end - start).total_seconds()
+        bins = math.ceil(duration / interval_seconds)
+        selected = set(device_ids.split(",")) if device_ids else None
+        snapshot = self.get_usages_v1(scale="MINUTE", energy_unit=energy_unit)
+        devices = []
+        for reading in snapshot["device_usages"]:
+            device = self.get_device_by_gid(reading["device_gid"])
+            if device is None:
+                continue
+            device_id = device.manufacturerDeviceId
+            if selected is not None and device_id not in selected:
+                continue
+            channels = []
+            for sample in reading["channel_usages"]:
+                value = sample["usage"]
+                if value is not None and energy_unit != "VOLTAGE":
+                    value *= interval_seconds / 60
+                point = {"value": value}
+                if value is None:
+                    point["attribute"] = "MISSING"
+                channels.append(
+                    {
+                        "device_id": device_id,
+                        "channel_id": sample["channel_id"],
+                        "built_in": sample["channel_id"]
+                        in {
+                            "Mains",
+                            "Mains_A",
+                            "Mains_B",
+                            "Mains_C",
+                            "Balance",
+                            "TotalUsage",
+                        },
+                        "usages": [point.copy() for _ in range(bins)],
+                    }
+                )
+            devices.append(
+                {
+                    "device_id": device_id,
+                    "channel_usage_series": channels,
+                }
+            )
+
+        return {
+            "start": _format_time(start),
+            "end": _format_time(end),
+            "scale": scale,
+            "energy_unit": energy_unit,
+            "device_usage_series": devices,
         }
 
     def _build_usage_device(self, dev: SimulatorDevice, is_voltage: bool) -> dict[str, Any]:
