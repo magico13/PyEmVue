@@ -437,6 +437,22 @@ for vehicle in vehicles:
     print(f'\t{vehicleStatus.vehicle_gid} {vehicleStatus.vehicle_state} - Charging: {vehicleStatus.charging_state} Battery level: {vehicleStatus.battery_level}')
 ```
 
+## Fork notes (weirded/PyEmVue, `fast-login`)
+
+Startup-latency fixes for `PyEmVue.login()` (see magico13/ha-emporia-vue#490):
+
+- The Cognito boto3 client is created `UNSIGNED` with 6 s connect / 10 s read timeouts
+  and at most one retry. Cognito sign-in needs no AWS credentials, but an ordinary
+  `boto3.client(...)` walks the credential chain and probes the EC2 metadata service
+  (about 2.0 s per client when there is no IMDS), and botocore's default 60 s connect
+  timeout multiplies by every unreachable DNS result.
+- The legacy and v1 `Auth` objects share one Cognito client and connection pool.
+- The user pool JWKS is downloaded once per process (was 3-4 times per login), and
+  reading a token's expiry no longer downloads it at all.
+- A password login no longer follows the SRP sign-in with a redundant refresh-token
+  call, and the v1 `Auth` no longer refreshes tokens that were just issued.
+- `tools/measure_login.py` times a login against a made-up user, without credentials.
+
 ## Migration Guide (`v0.18.x` / `v0.19.x`)
 
 This section documents breaking API changes introduced in `v0.18.x` and `v0.19.x` to help downstream scripts and integrations migrate cleanly.
