@@ -437,21 +437,22 @@ for vehicle in vehicles:
     print(f'\t{vehicleStatus.vehicle_gid} {vehicleStatus.vehicle_state} - Charging: {vehicleStatus.charging_state} Battery level: {vehicleStatus.battery_level}')
 ```
 
-## Fork notes (weirded/PyEmVue, `fast-login`)
+## Login performance (0.19.1)
 
-Startup-latency fixes for `PyEmVue.login()` (see magico13/ha-emporia-vue#490):
+`PyEmVue.login()` creates a boto3 Cognito client. Cognito sign-in is unauthenticated,
+but an ordinary `boto3.client(...)` still walks the AWS credential chain (including a
+probe of the EC2 metadata service) and uses botocore's 60 s connect timeout.
 
-- The Cognito boto3 client is created `UNSIGNED` with 6 s connect / 10 s read timeouts
-  and at most one retry. Cognito sign-in needs no AWS credentials, but an ordinary
-  `boto3.client(...)` walks the credential chain and probes the EC2 metadata service
-  (about 2.0 s per client when there is no IMDS), and botocore's default 60 s connect
-  timeout multiplies by every unreachable DNS result.
-- The legacy and v1 `Auth` objects share one Cognito client and connection pool.
-- The user pool JWKS is downloaded once per process (was 3-4 times per login), and
-  reading a token's expiry no longer downloads it at all.
-- A password login no longer follows the SRP sign-in with a redundant refresh-token
-  call, and the v1 `Auth` no longer refreshes tokens that were just issued.
-- `tools/measure_login.py` times a login against a made-up user, without credentials.
+This release:
+
+- Creates that client `UNSIGNED`, with 6 s connect / 10 s read timeouts and at most one retry.
+- Shares one Cognito client between the legacy and v1 `Auth` objects.
+- Downloads the user pool JWKS once per process, and no longer downloads it to read a token's expiry.
+- Skips the redundant refresh-token calls that used to follow a password login and the
+  creation of the v1 `Auth` object.
+- Adds `tools/measure_login.py`, which times a login against a made-up user (no credentials).
+
+See magico13/ha-emporia-vue#490.
 
 ## Migration Guide (`v0.18.x` / `v0.19.x`)
 
