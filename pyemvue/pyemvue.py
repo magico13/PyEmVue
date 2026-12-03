@@ -827,7 +827,9 @@ class PyEmVue(object):
 
         if self.auth.tokens:
             self.username = self.auth.get_username()
-            # Setup V1 auth for newer API calls
+            # Setup V1 auth for newer API calls. It starts from the tokens that were
+            # just issued, so it needs no refresh round trip of its own, and it
+            # shares the Cognito client (and connection pool) of the legacy Auth.
             self.auth_v1 = Auth(
                 host=API_ROOT_V1,
                 username=self.username,
@@ -836,16 +838,10 @@ class PyEmVue(object):
                 tokens=self.auth.tokens,
                 token_updater=self._store_tokens,
                 as_bearer=True,
+                cognito_client=(
+                    self.auth.cognito.client if self.auth.cognito is not None else None
+                ),
             )
-            not_authorized_exc_v1 = (
-                (self.auth_v1.cognito.client.exceptions.NotAuthorizedException,)
-                if self.auth_v1.cognito is not None
-                else ()
-            )
-            try:
-                self.auth_v1.refresh_tokens()
-            except not_authorized_exc_v1:
-                return False
 
             self.customer = self.get_customer_details()
             self._store_tokens(self.auth.tokens)
