@@ -157,6 +157,8 @@ def test_outlet_device_legacy_parsing(devices_legacy_json: dict[str, Any]) -> No
     # Legacy payloads don't carry these; defaults apply
     assert outlet.disabled_since is None
     assert outlet.generation_only is False
+    assert outlet.connected is True
+    assert outlet.offline_since is None
 
     outlet_dict = outlet.as_dictionary()
     assert outlet_dict["deviceGid"] == 1005
@@ -321,6 +323,26 @@ def test_get_devices_status_updates_first_matching_device() -> None:
     assert (chargers[0].device_gid, chargers[0].charger_on) == (23, True)
     assert devices[0].connected is True
     assert devices[0].device_id == "current"
-    assert devices[0].offline_since == "2026-01-01T00:00:00Z"
+    assert devices[0].offline_since == datetime.datetime(
+        2026, 1, 1, tzinfo=datetime.timezone.utc
+    )
     assert devices[1].connected is False
     assert devices[1].device_id == ""
+
+
+def test_parse_device_status_human_readable_offline_since() -> None:
+    """The devices_connected list uses "since <date>" prose, not ISO 8601."""
+    from pyemvue.device import _parse_offline_since
+
+    parsed = _parse_offline_since("since May 10, 2026, 8:36 PM")
+    assert parsed == datetime.datetime(2026, 5, 10, 20, 36)
+    # With a device time zone the prose form becomes timezone-aware
+    aware = _parse_offline_since("since May 10, 2026, 8:36 PM", "America/New_York")
+    assert aware.utcoffset() == datetime.timedelta(hours=-4)
+    assert aware == datetime.datetime(
+        2026, 5, 11, 0, 36, tzinfo=datetime.timezone.utc
+    )
+    # ISO values still parse directly, ignoring the time zone argument
+    assert _parse_offline_since("2026-01-01T00:00:00Z") == datetime.datetime(
+        2026, 1, 1, tzinfo=datetime.timezone.utc
+    )

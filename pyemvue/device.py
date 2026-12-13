@@ -621,6 +621,8 @@ class OutletDevice(object):
         self.load_gid: int = 0
         self.disabled_since: Optional[datetime.datetime] = None
         self.generation_only: bool = False
+        self.connected: bool = True
+        self.offline_since: Optional[datetime.datetime] = None
         self.schedules = []
 
     def from_json_dictionary(self, js: "dict[str, Any]") -> Self:
@@ -646,6 +648,11 @@ class OutletDevice(object):
             ] else None
         if "generation_only" in js:
             self.generation_only = bool(js["generation_only"])
+        if "connected" in js:
+            self.connected = bool(js["connected"])
+        offline = js.get("offline_since") or js.get("offlineSince")
+        if offline:
+            self.offline_since = parse(offline)
         # don't have support for schedules yet
         return self
 
@@ -1826,6 +1833,28 @@ def link_v1_devices(
     return devices
 
 
+def _parse_offline_since(
+    value: str, time_zone: Optional[str] = None
+) -> datetime.datetime:
+    """Parse an offline_since value from either status payload shape.
+
+    The outlets list uses ISO 8601; the devices_connected list uses a
+    human-readable form like "since May 10, 2026, 8:36 PM" with no
+    timezone. When the device's time_zone is known, the prose form is
+    interpreted in that zone so the result is timezone-aware.
+    """
+    try:
+        return parse(value)
+    except (ValueError, OverflowError):
+        # Strip the leading "since " and retry; the remainder parses fine.
+        parsed = parse(value.removeprefix("since ").strip())
+    if parsed.tzinfo is None and time_zone:
+        zone = tz.gettz(time_zone)
+        if zone is not None:
+            parsed = parsed.replace(tzinfo=zone)
+    return parsed
+
+
 def parse_device_status(
     data: dict[str, Any], device_list: Optional[list[VueDevice]] = None
 ) -> tuple[list[OutletDevice], list[EVSEDevice]]:
@@ -1858,7 +1887,9 @@ def parse_device_status(
                 device.device_id = raw["deviceId"]
             device.connected = raw.get("connected", device.connected)
             offline = raw.get("offline_since") or raw.get("offlineSince")
-            if offline is not None:
-                device.offline_since = offline
+            if offline:
+                device.offline_since = _parse_offline_since(
+                    offline, device.time_zone or None
+                )
 
     return outlets, chargers

@@ -273,6 +273,8 @@ def test_get_devices_status_v1_dual_schema() -> None:
                 "device_gid": 1002,
                 "load_gid": 9002,
                 "outlet_on": True,
+                "connected": False,
+                "offline_since": "2026-04-09T13:08:44.993Z",
             }
         ],
         "devices_connected": [
@@ -294,6 +296,10 @@ def test_get_devices_status_v1_dual_schema() -> None:
     assert isinstance(outlets[0], OutletDevice)
     assert outlets[0].device_id == "D2301A0000000000000002"
     assert outlets[0].outlet_on is True
+    assert outlets[0].connected is False
+    assert outlets[0].offline_since == datetime.datetime(
+        2026, 4, 9, 13, 8, 44, 993000, tzinfo=datetime.timezone.utc
+    )
 
     assert len(chargers) == 1
     assert isinstance(chargers[0], EVSEDevice)
@@ -338,7 +344,9 @@ def test_get_devices_status_v1_dual_schema() -> None:
     assert len(chargers) == 1
     assert chargers[0].status == "CHARGING"
     assert dev.connected is False
-    assert dev.offline_since == "2026-11-01T12:00:00Z"
+    assert dev.offline_since == datetime.datetime(
+        2026, 11, 1, 12, tzinfo=datetime.timezone.utc
+    )
 
 
 def test_evse_device_alias_and_schema_compatibility() -> None:
