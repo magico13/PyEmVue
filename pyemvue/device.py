@@ -1055,7 +1055,7 @@ class EVSEDevice(object):
         self.category = ""
         self.name = ""
         self.device_description = ""
-        self.connected = False
+        self.connected = True
         self.connected_changed_time: Optional[datetime.datetime] = None
         self.offline_since: Optional[datetime.datetime] = None
         self.time_zone = datetime.timezone.utc
@@ -1185,12 +1185,6 @@ class EVSEDevice(object):
                 self.connected_changed_time = parse(js["connected_changed_time"])
             except Exception:
                 self.connected_changed_time = None
-        offline = js.get("offline_since") or js.get("offlineSince")
-        if offline:
-            try:
-                self.offline_since = parse(offline)
-            except (ValueError, OverflowError):
-                self.offline_since = None
         timezone_string = js.get("time_zone")
         if timezone_string:
             self.time_zone_string = timezone_string
@@ -1905,5 +1899,7 @@ def parse_device_status(
                 device.offline_since = _parse_offline_since(
                     offline, device.time_zone or None
                 )
+            elif offline is not None:
+                device.offline_since = None
 
     return outlets, chargers
