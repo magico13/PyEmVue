@@ -437,6 +437,23 @@ for vehicle in vehicles:
     print(f'\t{vehicleStatus.vehicle_gid} {vehicleStatus.vehicle_state} - Charging: {vehicleStatus.charging_state} Battery level: {vehicleStatus.battery_level}')
 ```
 
+## Login performance (0.19.1)
+
+`PyEmVue.login()` creates a boto3 Cognito client. Cognito sign-in is unauthenticated,
+but an ordinary `boto3.client(...)` still walks the AWS credential chain (including a
+probe of the EC2 metadata service) and uses botocore's 60 s connect timeout.
+
+This release:
+
+- Creates that client `UNSIGNED`, with 6 s connect / 10 s read timeouts and at most one retry.
+- Shares one Cognito client between the legacy and v1 `Auth` objects.
+- Downloads the user pool JWKS once per process, and no longer downloads it to read a token's expiry.
+- Skips the redundant refresh-token calls that used to follow a password login and the
+  creation of the v1 `Auth` object.
+- Adds `tools/measure_login.py`, which times a login against a made-up user (no credentials).
+
+See magico13/ha-emporia-vue#490.
+
 ## Migration Guide (`v0.18.x` / `v0.19.x`)
 
 This section documents breaking API changes introduced in `v0.18.x` and `v0.19.x` to help downstream scripts and integrations migrate cleanly.
