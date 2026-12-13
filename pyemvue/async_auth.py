@@ -220,6 +220,7 @@ class AsyncAuth:
         *,
         v1: bool = True,
         params: Optional[dict[str, str]] = None,
+        json: Optional[dict[str, Any]] = None,
         max_attempts: int = 3,
     ) -> Union[dict[str, Any], list[Any]]:
         """Request JSON from either Emporia API.
@@ -237,7 +238,7 @@ class AsyncAuth:
                 {"Authorization": f"Bearer {token}"} if v1 else {"authtoken": token}
             )
             async with self._session.request(
-                method, url, headers=headers, params=params
+                method, url, headers=headers, params=params, json=json
             ) as response:
                 if response.status == 401 and not refreshed:
                     refreshed = True
@@ -249,6 +250,8 @@ class AsyncAuth:
                     continue
                 response.raise_for_status()
                 if response.status == 204:
+                    return {}
+                if response.content_type not in ("application/json", ""):
                     return {}
                 result = await response.json(content_type=None)
                 if not isinstance(result, (dict, list)):

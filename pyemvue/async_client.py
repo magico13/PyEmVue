@@ -155,6 +155,23 @@ class AsyncPyEmVue:
         )
         return parse_device_status(data, device_list)
 
+    async def update_outlet(
+        self, outlet: OutletDevice, on: Optional[bool] = None
+    ) -> OutletDevice:
+        """Primarily to turn an outlet on or off. If the on parameter is not provided then uses the value in the outlet object.
+        If on parameter provided uses the provided value."""
+        if on is not None:
+            outlet.outlet_on = on
+
+        data = cast(
+            dict[str, Any],
+            await self._auth().request(
+                "PUT", "devices/outlet", v1=False, json=outlet.as_dictionary()
+            ),
+        )
+        outlet.from_json_dictionary(data)
+        return outlet
+
     async def get_device_list_usage_v1(
         self,
         device_gids: Sequence[Union[int, str]],

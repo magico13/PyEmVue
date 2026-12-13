@@ -496,11 +496,15 @@ async def main():
         for device in await vue.get_devices_v1():
             print(device.device_name, device.device_gid)
 
+        outlets, _ = await vue.get_devices_status()
+        for outlet in outlets:
+            await vue.update_outlet(outlet, on=not outlet.outlet_on)
+
 
 asyncio.run(main())
 ```
 
-The async client uses non-blocking HTTP for Cognito login, token refresh, device discovery, status, and usage reads. It returns the same device and usage models as the synchronous client, which remains available.
+The async client uses non-blocking HTTP for Cognito login, token refresh, device discovery, status, outlet control, and usage reads. It returns the same device and usage models as the synchronous client, which remains available.
 
 ## Migration Guide (`v0.18.x` / `v0.19.x`)
 
