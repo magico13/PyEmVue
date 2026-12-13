@@ -155,7 +155,6 @@ class SimulatorState(object):
                     "status": "CHARGING" if charger.chargerOn else "DISCONNECTED_OFF",
                     "load_gid": charger.loadGid,
                 }
-                outlet_dict = None
                 channels = [
                     {
                         "name": None,
@@ -172,12 +171,9 @@ class SimulatorState(object):
                 dev_type = "OUTLET"
                 cat = "OUTLET"
                 ev_charger_dict = None
-                outlet_dict = {
-                    "device_id": dev.manufacturerDeviceId,
-                    "device_gid": dev.deviceGid,
-                    "load_gid": dev.outlet.loadGid,
-                    "outlet_on": dev.outlet.outletOn,
-                }
+                # The real V1 endpoint returns smart plugs flat: no nested
+                # "outlet" object, just load_gid (state lives on the status
+                # endpoint), so mirror that shape here
                 channels = [
                     {
                         "name": None,
@@ -195,7 +191,6 @@ class SimulatorState(object):
                 dev_type = "MONITOR"
                 cat = "MONITOR"
                 ev_charger_dict = None
-                outlet_dict = None
                 channels = [
                     {
                         "name": None,
@@ -303,8 +298,8 @@ class SimulatorState(object):
                 "supported_energy_managements": ["PEAK_DEMAND", "POWER_SMART", "EXCESS_SOLAR"] if dev_type == "MONITOR" else (["LOAD_SHARING", "EXCESS_SOLAR", "POWER_SMART", "PEAK_DEMAND"] if dev_type == "EV_CHARGER" else []),
                 "channels": channels if include_channels else [],
             }
-            if outlet_dict:
-                device_item["outlet"] = outlet_dict
+            if dev.outlet is not None:
+                device_item["load_gid"] = dev.outlet.loadGid
             if ev_charger_dict:
                 device_item["evCharger"] = ev_charger_dict
                 device_item["ev_charger"] = ev_charger_dict

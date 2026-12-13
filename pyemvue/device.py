@@ -197,6 +197,11 @@ class VueDevice(object):
         # outlets are a special type
         if "outlet" in js and js["outlet"]:
             self.outlet = OutletDevice().from_json_dictionary(js["outlet"])
+        elif js.get("category") == "OUTLET" or js.get("model") == "SSO001":
+            # V1 /customers/devices returns smart plugs flat, without a nested
+            # "outlet" object; the flat entry carries device_id, device_gid
+            # and load_gid (outlet state comes from /customers/devices/status)
+            self.outlet = OutletDevice().from_json_dictionary(js)
         # EVSEs are also special
         if js.get("evCharger"):
             self.ev_charger = EVSEDevice().from_json_dictionary(js["evCharger"])

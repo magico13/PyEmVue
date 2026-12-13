@@ -684,6 +684,35 @@
       ],
       "combined_vue": "NONE",
       "primary_vue_device_id": null
+    },
+    {
+      "device_type": "OUTLET",
+      "device_id": "B0000C89100000000005e1",
+      "energy_managements_configured": [],
+      "supported_energy_managements": [
+        "PEAK_DEMAND",
+        "EXCESS_SOLAR"
+      ],
+      "display_name": "Workshop Plug",
+      "site_gid": null,
+      "parent_device_id": "A2237A0000000000000002",
+      "parent_channel_id": "Branch_1",
+      "time_zone": "America/Denver",
+      "latitude": 39.7392,
+      "longitude": -104.9903,
+      "utility_rate_gid": null,
+      "utility_rate_mods": null,
+      "billing_cycle_start_day": 1,
+      "usage_cent_per_kw_hour": 6.8,
+      "buyback_rate_cents_per_kwh": null,
+      "net_metering": null,
+      "device_gid": 1005,
+      "model": "SSO001",
+      "firmware": "Outlet-811",
+      "category": "OUTLET",
+      "load_gid": 2005,
+      "disabled_since": null,
+      "generation_only": false
     }
   ]
 }

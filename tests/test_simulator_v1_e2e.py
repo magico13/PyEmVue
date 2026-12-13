@@ -69,6 +69,15 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
     plug4 = dev_by_gid[1004]
     evse = dev_by_gid[1005]
 
+    # Smart plugs arrive as flat V1 payloads (no nested "outlet" object) and
+    # must still deserialize into OutletDevice with their load_gid
+    for plug in (plug1, plug2, plug3, plug4):
+        assert plug.model == "SSO001"
+        assert plug.device_type == "OUTLET"
+        assert plug.outlet is not None
+        assert plug.outlet.device_gid == plug.device_gid
+        assert plug.outlet.load_gid == plug.device_gid
+
     # Verify root monitor hierarchy
     assert home.device_name == "Home"
     assert home.model == "VUE002"

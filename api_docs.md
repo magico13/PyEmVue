@@ -444,7 +444,9 @@ Only `SECOND` has been observed in captured traffic. Note that the amp-hours uni
 
 GET `/customers/devices`
 
-Returns monitors and EV chargers. Optional query parameter `device_ids` (repeatable) restricts the result.
+Returns monitors, EV chargers and smart plugs. Optional query parameter `device_ids` (repeatable) restricts the result.
+
+Smart plugs (`category`/`device_type` of `OUTLET`, model `SSO001`) are returned as flat entries with `load_gid` and no nested `outlet` object; the plug's on/off state is only available from the device status endpoint.
 
 ### Response
 
@@ -518,6 +520,25 @@ Returns monitors and EV chargers. Optional query parameter `device_ids` (repeata
 ```
 
 EV charger entries share the common fields above (latitude, longitude, utility rate fields and so on, omitted here) and add the `evse_*` and `load_gid` fields. The captured EV charger entry had no `channels` key.
+
+Smart plug entries share the common fields above and add `load_gid`, `disabled_since` and `generation_only`. A captured plug entry looked like this:
+
+```json
+{
+    "device_type": "OUTLET",
+    "device_id": "B0000C8910XXXXXXXXXX",
+    "display_name": "myplug",
+    "parent_device_id": "A2112A04XXXXXXXXXX",
+    "parent_channel_id": "Branch_5",
+    "device_gid": 16072,
+    "model": "SSO001",
+    "firmware": "Outlet-811",
+    "category": "OUTLET",
+    "load_gid": 754,
+    "disabled_since": null,
+    "generation_only": false
+}
+```
 
 ## Get channels
 
