@@ -6,6 +6,8 @@ from typing_extensions import Self
 from dateutil.parser import parse
 from dateutil import tz
 
+from pyemvue.enums import UsageAttribute
+
 
 class VueDevice(object):
     def __init__(self, gid=0, manId="", modelNum="", firmwareVersion=""):
@@ -510,6 +512,94 @@ class VueDeviceChannelUsage(VueDeviceChannel):
         if self.included_in_total_usage is not None:
             d["included_in_total_usage"] = self.included_in_total_usage
         return d
+
+
+class UsagePoint(object):
+    def __init__(self) -> None:
+        self.value: Optional[float] = None
+        self.percentage: Optional[float] = None
+        self.raw_usage: Optional[float] = None
+        self.included_in_total_usage: Optional[bool] = None
+        self.attribute: Optional[UsageAttribute] = None
+        self.raw: Any = None
+
+    def from_json_dictionary(self, js: Any) -> Self:
+        self.raw = js
+        if not isinstance(js, dict):
+            return self
+        self.value = js.get("value")
+        self.percentage = js.get("percentage")
+        self.raw_usage = js.get("raw_usage")
+        self.included_in_total_usage = js.get("included_in_total_usage")
+        attribute = js.get("attribute")
+        if attribute:
+            try:
+                self.attribute = UsageAttribute(attribute)
+            except ValueError:
+                self.attribute = UsageAttribute.UNKNOWN_VALUE
+        return self
+
+
+class ChannelUsageSeries(object):
+    def __init__(self) -> None:
+        self.device_id: str = ""
+        self.channel_id: str = ""
+        self.built_in: bool = False
+        self.usages: list[UsagePoint] = []
+        self.raw: dict[str, Any] = {}
+
+    def from_json_dictionary(self, js: dict[str, Any]) -> Self:
+        self.raw = js
+        self.device_id = js.get("device_id", "")
+        self.channel_id = js.get("channel_id", "")
+        self.built_in = js.get("built_in", False)
+        self.usages = [
+            UsagePoint().from_json_dictionary(point)
+            for point in js.get("usages", [])
+        ]
+        return self
+
+
+class DeviceUsageSeries(object):
+    def __init__(self) -> None:
+        self.device_id: str = ""
+        self.channel_usage_series: list[ChannelUsageSeries] = []
+        self.raw: dict[str, Any] = {}
+
+    def from_json_dictionary(self, js: dict[str, Any]) -> Self:
+        self.raw = js
+        self.device_id = js.get("device_id", "")
+        self.channel_usage_series = [
+            ChannelUsageSeries().from_json_dictionary(channel)
+            for channel in js.get("channel_usage_series", [])
+            if channel
+        ]
+        return self
+
+
+class UsageTimeseries(object):
+    def __init__(self) -> None:
+        self.start: Optional[datetime.datetime] = None
+        self.end: Optional[datetime.datetime] = None
+        self.scale: Optional[str] = None
+        self.energy_unit: Optional[str] = None
+        self.device_usage_series: list[DeviceUsageSeries] = []
+        self.raw: dict[str, Any] = {}
+
+    def from_json_dictionary(self, js: dict[str, Any]) -> Self:
+        self.raw = js
+        if js.get("start"):
+            self.start = parse(js["start"])
+        if js.get("end"):
+            self.end = parse(js["end"])
+        self.scale = js.get("scale")
+        self.energy_unit = js.get("energy_unit")
+        self.device_usage_series = [
+            DeviceUsageSeries().from_json_dictionary(device)
+            for device in js.get("device_usage_series", [])
+            if device
+        ]
+        return self
 
 
 class OutletDevice(object):

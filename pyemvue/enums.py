@@ -21,3 +21,11 @@ class Unit(Enum):
     GAS = "GallonsOfGas"
     DRIVEN = "MilesDriven"
     CARBON = "Carbon"
+
+
+class UsageAttribute(str, Enum):
+    GAP_FILLED = "GAP_FILLED"
+    PARTIAL = "PARTIAL"
+    MISSING = "MISSING"
+    FUTURE = "FUTURE"
+    UNKNOWN_VALUE = "UNKNOWN_VALUE"
