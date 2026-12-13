@@ -154,6 +154,9 @@ def test_outlet_device_legacy_parsing(devices_legacy_json: dict[str, Any]) -> No
     assert outlet.device_gid == 1005
     assert outlet.load_gid == 9002
     assert outlet.outlet_on is True
+    # Legacy payloads don't carry these; defaults apply
+    assert outlet.disabled_since is None
+    assert outlet.generation_only is False
 
     outlet_dict = outlet.as_dictionary()
     assert outlet_dict["deviceGid"] == 1005

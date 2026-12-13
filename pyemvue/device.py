@@ -619,6 +619,8 @@ class OutletDevice(object):
         self.device_gid = gid
         self.outlet_on = on
         self.load_gid: int = 0
+        self.disabled_since: Optional[datetime.datetime] = None
+        self.generation_only: bool = False
         self.schedules = []
 
     def from_json_dictionary(self, js: "dict[str, Any]") -> Self:
@@ -638,6 +640,12 @@ class OutletDevice(object):
             self.load_gid = js["loadGid"]
         elif "load_gid" in js:
             self.load_gid = js["load_gid"]
+        if "disabled_since" in js:
+            self.disabled_since = parse(js["disabled_since"]) if js[
+                "disabled_since"
+            ] else None
+        if "generation_only" in js:
+            self.generation_only = bool(js["generation_only"])
         # don't have support for schedules yet
         return self
 

@@ -81,6 +81,8 @@ def test_v1_device_and_channel_parsing(devices_v1_json: dict[str, Any]) -> None:
     assert plug.outlet.device_id == "B0000C89100000000005e1"
     assert plug.outlet.device_gid == 1005
     assert plug.outlet.load_gid == 2005
+    assert plug.outlet.disabled_since is None
+    assert plug.outlet.generation_only is False
 
 
 def test_has_data_channel_pruning(devices_v1_json: dict[str, Any]) -> None:
