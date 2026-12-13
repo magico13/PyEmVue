@@ -172,6 +172,46 @@ class AsyncPyEmVue:
         outlet.from_json_dictionary(data)
         return outlet
 
+    async def get_outlets_v1(self, device_ids: Sequence[str]) -> list[OutletDevice]:
+        """Gets the details for the specified smart plugs through the V1 API."""
+        data = cast(
+            dict[str, Any],
+            await self._auth().request(
+                "GET", "devices/outlets", params={"device_ids": ",".join(device_ids)}
+            ),
+        )
+        return [
+            OutletDevice().from_json_dictionary(item)
+            for item in (data.get("success") or [])
+        ]
+
+    async def set_outlet_state(
+        self, device_id: str, enabled: bool
+    ) -> tuple[bool, list[OutletDevice]]:
+        """Turns a smart plug on or off through the V1 device settings endpoint.
+
+        Unlike the legacy update_outlet, the API rejects commands for plugs
+        that are not connected. Returns (acknowledged, outlets) from the
+        status snapshot included in the response.
+        """
+        data = cast(
+            dict[str, Any],
+            await self._auth().request(
+                "PUT",
+                "customers/devices/settings",
+                json={
+                    "device_id": device_id,
+                    "device_type": "OUTLET",
+                    "outlet_on": enabled,
+                },
+            ),
+        )
+        outlets = [
+            OutletDevice().from_json_dictionary(item)
+            for item in (data.get("outlets") or [])
+        ]
+        return bool(data.get("command_acknowledged")), outlets
+
     async def get_device_list_usage_v1(
         self,
         device_gids: Sequence[Union[int, str]],

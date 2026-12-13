@@ -64,6 +64,8 @@ API_USAGE_TIMESERIES_V1 = "customers/devices/usage-timeseries"
 API_GET_EVSES = "devices/evses?device_ids={deviceIds}"
 API_EVSE_CONTROL = "customers/evse/control"
 API_EVSE_SETTINGS = "devices/evses/settings"
+API_GET_OUTLETS_V1 = "devices/outlets?device_ids={deviceIds}"
+API_DEVICE_SETTINGS = "customers/devices/settings"
 API_EXCESS_GENERATION = "customers/excess-generation"
 API_ENERGY_MONITOR_EXCESS_GENERATION = "customers/energy-monitor/excess-generation"
 API_PEAK_DEMAND = "customers/peak-demand"
@@ -541,6 +543,48 @@ class PyEmVue(object):
             except Exception:
                 pass
         return True
+
+    def get_outlets_v1(self, device_ids: list[str]) -> list[OutletDevice]:
+        """Gets the details for the specified smart plugs through the V1 API."""
+        device_ids_str = ",".join(device_ids)
+        url = API_GET_OUTLETS_V1.format(deviceIds=device_ids_str)
+        response = (self.auth_v1 or self.auth).request("get", url)
+        response.raise_for_status()
+        outlets: list[OutletDevice] = []
+        if response.text:
+            j = response.json()
+            if j:
+                for raw_outlet in j.get("success") or []:
+                    outlets.append(OutletDevice().from_json_dictionary(raw_outlet))
+        return outlets
+
+    def set_outlet_state(
+        self, device_id: str, enabled: bool
+    ) -> tuple[bool, list[OutletDevice]]:
+        """Turns a smart plug on or off through the V1 device settings endpoint.
+
+        Unlike the legacy update_outlet, the API rejects commands for plugs
+        that are not connected. Returns (acknowledged, outlets) from the
+        status snapshot included in the response.
+        """
+        payload = {
+            "device_id": str(device_id),
+            "device_type": "OUTLET",
+            "outlet_on": enabled,
+        }
+        response = (self.auth_v1 or self.auth).request(
+            "put", API_DEVICE_SETTINGS, json=payload
+        )
+        response.raise_for_status()
+        outlets: list[OutletDevice] = []
+        acknowledged = False
+        if response.text:
+            j = response.json()
+            if isinstance(j, dict):
+                acknowledged = bool(j.get("command_acknowledged"))
+                for raw_outlet in j.get("outlets") or []:
+                    outlets.append(OutletDevice().from_json_dictionary(raw_outlet))
+        return acknowledged, outlets
 
     def get_evse_control(self, device_id: str) -> Optional[EvseControlStatus]:
         """Gets live charging session telemetry and control status for an EVSE."""

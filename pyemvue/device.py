@@ -623,6 +623,8 @@ class OutletDevice(object):
         self.generation_only: bool = False
         self.connected: bool = True
         self.offline_since: Optional[datetime.datetime] = None
+        self.connected_changed_time: Optional[datetime.datetime] = None
+        self.name: str = ""
         self.schedules = []
 
     def from_json_dictionary(self, js: "dict[str, Any]") -> Self:
@@ -653,6 +655,11 @@ class OutletDevice(object):
         offline = js.get("offline_since") or js.get("offlineSince")
         if offline:
             self.offline_since = parse(offline)
+        changed = js.get("connected_changed_time") or js.get("connectedChangedTime")
+        if changed:
+            self.connected_changed_time = parse(changed)
+        if "name" in js:
+            self.name = js["name"]
         # don't have support for schedules yet
         return self
 

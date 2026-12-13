@@ -338,6 +338,16 @@ for outlet in outlets:
 
 The `get_outlets` call returns a list of outlets directly but it is also possible to get a full `VueDevice` for the outlet first through the `get_devices` call and access an `OutletDevice` through the `outlet` attribute off of the `VueDevice` (ie `device.outlet`).
 
+The legacy `update_outlet` accepts commands for offline plugs (they are silently ignored by the plug). The V1 endpoint the Emporia web app uses rejects them instead:
+
+```python
+# Keyed by the plug serial (device_id), not the gid
+acknowledged, outlets = vue.set_outlet_state('PLUG_SERIAL', enabled=True)
+
+# Richer per-plug detail than the status endpoint
+outlets = vue.get_outlets_v1(['PLUG_SERIAL'])
+```
+
 ### Control EV Charger (EVSE)
 
 Emporia EV Chargers can be controlled via modern V1 endpoints:
