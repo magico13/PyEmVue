@@ -23,7 +23,7 @@ from pyemvue.device import (
     parse_device_status,
 )
 from pyemvue.enums import Scale, Unit
-from pyemvue.pyemvue import _V1_ENERGY_UNIT_MAP, _format_time
+from pyemvue.pyemvue import _V1_ENERGY_UNIT_MAP, _V1_SCALE_MAP, _format_time
 
 
 class AsyncPyEmVue:
@@ -39,16 +39,26 @@ class AsyncPyEmVue:
         session: Optional[aiohttp.ClientSession] = None,
         api_url: str = "https://api.emporiaenergy.com",
         cognito_url: str = "https://cognito-idp.us-east-2.amazonaws.com/",
+        connect_timeout: float = 10.0,
+        total_timeout: float = 60.0,
     ) -> None:
         self._session = session
         self._owns_session = session is None
         self._api_url = api_url.rstrip("/")
         self._cognito_url = cognito_url
+        self._connect_timeout = connect_timeout
+        self._total_timeout = total_timeout
         self.auth_v1: Optional[AsyncAuth] = None
 
     async def __aenter__(self) -> AsyncPyEmVue:
         if self._session is None:
-            self._session = aiohttp.ClientSession()
+            # Explicit timeouts instead of aiohttp's 5-minute total default;
+            # a borrowed session keeps whatever timeout the caller configured.
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(
+                    connect=self._connect_timeout, total=self._total_timeout
+                )
+            )
         return self
 
     async def __aexit__(self, *args: object) -> None:
@@ -153,7 +163,9 @@ class AsyncPyEmVue:
         energy_unit: Union[Unit, str] = "KILOWATT_HOURS",
     ) -> dict[int, VueUsageDevice]:
         """Read batch usage with the same return model as synchronous PyEmVue."""
-        scale_val = scale.name if isinstance(scale, Scale) else str(scale)
+        scale_val = _V1_SCALE_MAP.get(
+            scale, scale.name if isinstance(scale, Scale) else str(scale)
+        )
         unit_val = _V1_ENERGY_UNIT_MAP.get(energy_unit)
         if unit_val is None:
             unit_val = (

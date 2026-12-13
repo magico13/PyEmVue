@@ -410,3 +410,106 @@ async def test_cognito_errors_are_distinguishable_from_connection_errors() -> No
                 await vue.login("fake@example.test", "invalid")
             assert failure.value.code == "NotAuthorizedException"
             assert failure.value.status == 400
+
+
+@pytest.mark.asyncio
+async def test_async_usage_maps_fifteen_minute_scale() -> None:
+    seen_params: list[Any] = []
+
+    async def usages(request: web.Request) -> web.Response:
+        seen_params.append(request.query)
+        return web.json_response({"instant": "2026-11-02T12:00:00Z", "device_usages": []})
+
+    app = web.Application()
+    app.router.add_get("/v1/customers/devices/usages", usages)
+    async with TestServer(app) as server:
+        url = str(server.make_url("/")).rstrip("/")
+        async with AsyncPyEmVue(api_url=url, cognito_url=url + "/") as vue:
+            await vue.login(
+                tokens={
+                    "access_token": "access",
+                    "id_token": "id",
+                    "refresh_token": "refresh",
+                }
+            )
+            await vue.get_device_list_usage_v1([1], scale=Scale.MINUTES_15)
+            await vue.get_device_list_usage_v1([1], scale="MINUTES_15")
+            await vue.get_device_list_usage_v1([1], scale=Scale.MINUTE)
+    assert [p["scale"] for p in seen_params] == [
+        "FIFTEEN_MINUTES",
+        "FIFTEEN_MINUTES",
+        "MINUTE",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_owned_session_uses_explicit_timeouts() -> None:
+    async with AsyncPyEmVue() as vue:
+        timeout = vue._session.timeout
+        assert timeout.connect == 10.0
+        assert timeout.total == 60.0
+
+    borrowed = aiohttp.ClientSession()
+    try:
+        async with AsyncPyEmVue(session=borrowed) as vue:
+            assert vue._session is borrowed
+        assert not borrowed.closed
+    finally:
+        await borrowed.close()
+
+
+@pytest.mark.asyncio
+async def test_server_errors_are_retried_with_backoff() -> None:
+    attempts = 0
+
+    async def sites(request: web.Request) -> web.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            return web.Response(status=503)
+        return web.json_response({"sites": [{"site_gid": 7}]})
+
+    app = web.Application()
+    app.router.add_get("/v1/customers/sites", sites)
+    async with TestServer(app) as server:
+        url = str(server.make_url("/")).rstrip("/")
+        async with AsyncPyEmVue(api_url=url, cognito_url=url + "/") as vue:
+            await vue.login(
+                tokens={
+                    "access_token": "access",
+                    "id_token": "id",
+                    "refresh_token": "refresh",
+                }
+            )
+            with patch("pyemvue.async_auth.asyncio.sleep") as sleep:
+                result = await vue.get_sites()
+            assert result[0].site_gid == 7
+            assert attempts == 3
+            assert [call.args[0] for call in sleep.call_args_list] == [0.5, 1.0]
+
+
+@pytest.mark.asyncio
+async def test_persistent_server_error_raises_after_max_attempts() -> None:
+    attempts = 0
+
+    async def sites(request: web.Request) -> web.Response:
+        nonlocal attempts
+        attempts += 1
+        return web.Response(status=500)
+
+    app = web.Application()
+    app.router.add_get("/v1/customers/sites", sites)
+    async with TestServer(app) as server:
+        url = str(server.make_url("/")).rstrip("/")
+        async with AsyncPyEmVue(api_url=url, cognito_url=url + "/") as vue:
+            await vue.login(
+                tokens={
+                    "access_token": "access",
+                    "id_token": "id",
+                    "refresh_token": "refresh",
+                }
+            )
+            with patch("pyemvue.async_auth.asyncio.sleep"):
+                with pytest.raises(aiohttp.ClientResponseError):
+                    await vue.get_sites()
+    assert attempts == 3

@@ -220,19 +220,32 @@ class AsyncAuth:
         *,
         v1: bool = True,
         params: Optional[dict[str, str]] = None,
+        max_attempts: int = 3,
     ) -> Union[dict[str, Any], list[Any]]:
-        """Request JSON from either Emporia API, refreshing once on 401."""
+        """Request JSON from either Emporia API.
+
+        Refreshes tokens once on 401 and retries server errors with a short
+        exponential backoff, mirroring the synchronous client's behavior.
+        """
         url = self.host.removesuffix("/v1") + ("/v1/" if v1 else "/") + path.lstrip("/")
         token = await self.id_token()
-        for attempt in range(2):
+        attempts = 0
+        refreshed = False
+        while True:
+            attempts += 1
             headers = (
                 {"Authorization": f"Bearer {token}"} if v1 else {"authtoken": token}
             )
             async with self._session.request(
                 method, url, headers=headers, params=params
             ) as response:
-                if response.status == 401 and attempt == 0:
+                if response.status == 401 and not refreshed:
+                    refreshed = True
                     token = (await self.refresh_tokens(expired_token=token))["id_token"]
+                    continue
+                if response.status >= 500 and attempts < max_attempts:
+                    delay = min(0.5 * (2 ** (attempts - 1)), 8.0)
+                    await asyncio.sleep(delay)
                     continue
                 response.raise_for_status()
                 if response.status == 204:
@@ -241,4 +254,3 @@ class AsyncAuth:
                 if not isinstance(result, (dict, list)):
                     raise ValueError("Unexpected Emporia response")
                 return result
-        raise AssertionError("Unreachable")
