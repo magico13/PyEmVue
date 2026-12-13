@@ -273,6 +273,8 @@ def test_get_devices_status_v1_dual_schema() -> None:
                 "device_gid": 1002,
                 "load_gid": 9002,
                 "outlet_on": True,
+                "connected": False,
+                "offline_since": "2026-04-09T13:08:44.993Z",
             }
         ],
         "devices_connected": [
@@ -294,12 +296,19 @@ def test_get_devices_status_v1_dual_schema() -> None:
     assert isinstance(outlets[0], OutletDevice)
     assert outlets[0].device_id == "D2301A0000000000000002"
     assert outlets[0].outlet_on is True
+    assert outlets[0].connected is False
+    assert outlets[0].offline_since == datetime.datetime(
+        2026, 4, 9, 13, 8, 44, 993000, tzinfo=datetime.timezone.utc
+    )
 
     assert len(chargers) == 1
     assert isinstance(chargers[0], EVSEDevice)
     assert isinstance(chargers[0], ChargerDevice)
     assert chargers[0].device_id == "D2301A0000000000000003"
     assert chargers[0].status == "CHARGING"
+    # Connectivity comes from devices_connected, not the evses entry.
+    assert chargers[0].connected is True
+    assert chargers[0].offline_since is None
 
     assert dev.connected is True
     assert dev.device_id == "D2301A0000000000000003"
@@ -338,7 +347,9 @@ def test_get_devices_status_v1_dual_schema() -> None:
     assert len(chargers) == 1
     assert chargers[0].status == "CHARGING"
     assert dev.connected is False
-    assert dev.offline_since == "2026-11-01T12:00:00Z"
+    assert dev.offline_since == datetime.datetime(
+        2026, 11, 1, 12, tzinfo=datetime.timezone.utc
+    )
 
 
 def test_evse_device_alias_and_schema_compatibility() -> None:
@@ -615,3 +626,80 @@ def test_legacy_charger_methods_emit_deprecation_warning() -> None:
         updated = vue.update_charger(chargers[0], on=False, charge_rate=32)
     assert updated.charger_on is False
     assert updated.charging_rate == 32
+
+
+def test_get_outlets_v1() -> None:
+    """Validate get_outlets_v1 sends GET with comma-separated IDs and parses plugs."""
+    vue = PyEmVue()
+    mock_auth = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.text = '{"dummy": true}'
+    mock_response.json.return_value = {
+        "success": [
+            {
+                "device_id": "B0000C89100000000005e1",
+                "category": "OUTLET",
+                "name": "Garage Plug",
+                "connected": False,
+                "connected_changed_time": "2026-05-11T00:36:09.023882Z",
+                "outlet_on": True,
+            }
+        ],
+        "error": [],
+    }
+    mock_auth.request.return_value = mock_response
+    vue.auth_v1 = mock_auth
+
+    outlets = vue.get_outlets_v1(["B0000C89100000000005e1"])
+    mock_auth.request.assert_called_once_with(
+        "get", "devices/outlets?device_ids=B0000C89100000000005e1"
+    )
+    assert len(outlets) == 1
+    outlet = outlets[0]
+    assert isinstance(outlet, OutletDevice)
+    assert outlet.device_id == "B0000C89100000000005e1"
+    assert outlet.name == "Garage Plug"
+    assert outlet.outlet_on is True
+    assert outlet.connected is False
+    assert outlet.connected_changed_time == datetime.datetime(
+        2026, 5, 11, 0, 36, 9, 23882, tzinfo=datetime.timezone.utc
+    )
+
+
+def test_set_outlet_state() -> None:
+    """Validate set_outlet_state dispatches the V1 device settings PUT."""
+    vue = PyEmVue()
+    mock_auth = MagicMock()
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.text = '{"dummy": true}'
+    mock_response.json.return_value = {
+        "command_acknowledged": None,
+        "outlets": [
+            {
+                "device_id": "B0000B0204c45bbefa9b7a",
+                "device_gid": 87157,
+                "load_gid": 45336,
+                "outlet_on": True,
+                "connected": True,
+            }
+        ],
+    }
+    mock_auth.request.return_value = mock_response
+    vue.auth_v1 = mock_auth
+
+    acknowledged, outlets = vue.set_outlet_state("B0000B0204c45bbefa9b7a", True)
+    mock_auth.request.assert_called_once_with(
+        "put",
+        "customers/devices/settings",
+        json={
+            "device_id": "B0000B0204c45bbefa9b7a",
+            "device_type": "OUTLET",
+            "outlet_on": True,
+        },
+    )
+    assert acknowledged is False
+    assert len(outlets) == 1
+    assert outlets[0].outlet_on is True
+    assert outlets[0].device_gid == 87157

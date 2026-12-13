@@ -98,7 +98,13 @@ async def test_async_authentication_and_monitoring(
         return web.json_response(
             {
                 "devices_connected": [{"device_gid": 1001, "connected": True}],
-                "outlets": [{"device_gid": 5001, "outlet_on": True}],
+                "outlets": [
+                    {
+                        "device_gid": 5001,
+                        "device_id": "D5001A0000000000000001",
+                        "outlet_on": True,
+                    }
+                ],
                 "evses": [{"device_gid": 4001, "charger_on": False}],
             }
         )
@@ -106,6 +112,54 @@ async def test_async_authentication_and_monitoring(
     async def get_legacy(request: web.Request) -> web.Response:
         assert request.headers.get("authtoken") == "id"
         return web.json_response(devices_legacy_json)
+
+    async def put_outlet(request: web.Request) -> web.Response:
+        assert request.headers.get("authtoken") == "id"
+        body = await request.json()
+        assert body == {
+            "deviceGid": 5001,
+            "outletOn": False,
+            "loadGid": 0,
+            "deviceId": "D5001A0000000000000001",
+        }
+        return web.json_response({**body, "outletOn": False})
+
+    async def get_outlets_v1(request: web.Request) -> web.Response:
+        assert request.query["device_ids"] == "D5001A0000000000000001"
+        return web.json_response(
+            {
+                "success": [
+                    {
+                        "device_id": "D5001A0000000000000001",
+                        "name": "Garage Plug",
+                        "outlet_on": False,
+                        "connected": True,
+                    }
+                ],
+                "error": [],
+            }
+        )
+
+    async def put_device_settings(request: web.Request) -> web.Response:
+        body = await request.json()
+        assert body == {
+            "device_id": "D5001A0000000000000001",
+            "device_type": "OUTLET",
+            "outlet_on": True,
+        }
+        return web.json_response(
+            {
+                "command_acknowledged": None,
+                "outlets": [
+                    {
+                        "device_id": "D5001A0000000000000001",
+                        "device_gid": 5001,
+                        "outlet_on": True,
+                        "connected": True,
+                    }
+                ],
+            }
+        )
 
     async def get_customer(request: web.Request) -> web.Response:
         return web.json_response({"email": "user@example.com", "customerGid": 1})
@@ -128,6 +182,9 @@ async def test_async_authentication_and_monitoring(
     app.router.add_get("/v1/customers/devices/usages", get_usages)
     app.router.add_get("/v1/customers/devices/status", get_status)
     app.router.add_get("/customers/devices", get_legacy)
+    app.router.add_put("/devices/outlet", put_outlet)
+    app.router.add_get("/v1/devices/outlets", get_outlets_v1)
+    app.router.add_put("/v1/customers/devices/settings", put_device_settings)
     app.router.add_get("/customers", get_customer)
     app.router.add_get("/AppAPI", get_chart)
 
@@ -151,6 +208,15 @@ async def test_async_authentication_and_monitoring(
                 outlets, chargers = await vue.get_devices_status(devices)
                 assert outlets[0].outlet_on
                 assert chargers[0].device_gid == 4001
+                updated = await vue.update_outlet(outlets[0], on=False)
+                assert not updated.outlet_on
+                v1_outlets = await vue.get_outlets_v1(["D5001A0000000000000001"])
+                assert v1_outlets[0].name == "Garage Plug"
+                acknowledged, toggled = await vue.set_outlet_state(
+                    "D5001A0000000000000001", True
+                )
+                assert acknowledged is False
+                assert toggled[0].outlet_on
                 assert next(d for d in devices if d.device_gid == 1001).connected
                 usage = await vue.get_device_list_usage_v1(
                     [1001, 1002], scale=Scale.SECOND, energy_unit=Unit.VOLTS

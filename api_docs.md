@@ -444,7 +444,9 @@ Only `SECOND` has been observed in captured traffic. Note that the amp-hours uni
 
 GET `/customers/devices`
 
-Returns monitors and EV chargers. Optional query parameter `device_ids` (repeatable) restricts the result.
+Returns monitors, EV chargers and smart plugs. Optional query parameter `device_ids` (repeatable) restricts the result.
+
+Smart plugs (`category`/`device_type` of `OUTLET`, model `SSO001`) are returned as flat entries with `load_gid` and no nested `outlet` object; the plug's on/off state is only available from the device status endpoint.
 
 ### Response
 
@@ -518,6 +520,25 @@ Returns monitors and EV chargers. Optional query parameter `device_ids` (repeata
 ```
 
 EV charger entries share the common fields above (latitude, longitude, utility rate fields and so on, omitted here) and add the `evse_*` and `load_gid` fields. The captured EV charger entry had no `channels` key.
+
+Smart plug entries share the common fields above and add `load_gid`, `disabled_since` and `generation_only`. A captured plug entry looked like this:
+
+```json
+{
+    "device_type": "OUTLET",
+    "device_id": "B0000C8910XXXXXXXXXX",
+    "display_name": "myplug",
+    "parent_device_id": "A2112A04XXXXXXXXXX",
+    "parent_channel_id": "Branch_5",
+    "device_gid": 16072,
+    "model": "SSO001",
+    "firmware": "Outlet-811",
+    "category": "OUTLET",
+    "load_gid": 754,
+    "disabled_since": null,
+    "generation_only": false
+}
+```
 
 ## Get channels
 
@@ -694,6 +715,62 @@ GET `/customers/evse/control?device_id=EVSE_SERIAL`
 ```
 
 `charger_status` values include `DISCONNECTED_OFF`, `DISCONNECTED_ON`, `CONNECTED_OFF`, `CONNECTED_ON`, `CHARGING`, `FAULTING` and `OFFLINE`.
+
+## Get smart plugs
+
+GET `/devices/outlets?device_ids=PLUG_SERIAL`
+
+`device_ids` is a comma-separated list of plug serials. The library reads the plug list from the `success` key. Unlike the status endpoint, this returns richer per-plug detail.
+
+### Response
+
+```json
+{
+    "success": [
+        {
+            "device_id": "PLUG_SERIAL",
+            "category": "OUTLET",
+            "name": "Garage Plug",
+            "device_description": null,
+            "connected": true,
+            "connected_changed_time": "2026-12-02T18:17:36.004000Z",
+            "time_zone": "America/New_York",
+            "firmware": "Outlet-811",
+            "latitude": 43.19,
+            "longitude": -77.80,
+            "parent_device_id": "MONITOR_SERIAL",
+            "parent_channel_num": 8,
+            "excess_solar_configured": false,
+            "peak_demand_configured": false,
+            "energy_management_active": "NONE",
+            "energy_managements_configured": [],
+            "energy_managements_active": [],
+            "outlet_on": false
+        }
+    ],
+    "error": []
+}
+```
+
+Note the response carries no `device_gid` or `load_gid`; those come from the status endpoint or device discovery.
+
+## Turn a smart plug on or off
+
+PUT `/customers/devices/settings`
+
+```json
+{
+    "device_id": "PLUG_SERIAL",
+    "device_type": "OUTLET",
+    "outlet_on": true
+}
+```
+
+This is the endpoint the Emporia web app uses. Unlike the legacy `PUT /devices/outlet`, the API rejects commands for plugs that are not connected (`400` with `"Device ... is not connected"`). The response is a full status snapshot (same shape as `GET /customers/devices/status`), so the new plug state comes back directly.
+
+The endpoint is polymorphic: `device_type` also accepts `EV_CHARGER` (with `charger_on` and optional `charging_rate`), `BATTERY`, and `THERMOSTAT` payloads.
+
+A separate partner-only variant, PUT `/devices/outlets/settings`, accepts a list of settings but returns `403 "Not a partner"` for consumer accounts.
 
 ## Send an EV charger command
 

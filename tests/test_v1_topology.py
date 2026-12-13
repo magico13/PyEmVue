@@ -17,7 +17,7 @@ from pyemvue.pyemvue import PyEmVue
 def test_v1_device_and_channel_parsing(devices_v1_json: dict[str, Any]) -> None:
     """Validate that VueDevice correctly deserializes V1 snake_case device payloads."""
     raw_devices = devices_v1_json["devices"]
-    assert len(raw_devices) == 4
+    assert len(raw_devices) == 5
 
     dev_by_id = {
         d["device_id"]: VueDevice().from_json_dictionary(d) for d in raw_devices
@@ -69,6 +69,20 @@ def test_v1_device_and_channel_parsing(devices_v1_json: dict[str, Any]) -> None:
     assert evse.ev_charger.load_gid == 9001
     assert evse.ev_charger.charger_on is True
     assert evse.ev_charger.max_charging_rate == 48
+
+    # Smart plug (flat V1 payload without a nested "outlet" object)
+    plug = dev_by_id["B0000C89100000000005e1"]
+    assert plug.device_gid == 1005
+    assert plug.model == "SSO001"
+    assert plug.device_type == "OUTLET"
+    assert plug.parent_device_id == "A2237A0000000000000002"
+    assert plug.parent_channel_id == "Branch_1"
+    assert plug.outlet is not None
+    assert plug.outlet.device_id == "B0000C89100000000005e1"
+    assert plug.outlet.device_gid == 1005
+    assert plug.outlet.load_gid == 2005
+    assert plug.outlet.disabled_since is None
+    assert plug.outlet.generation_only is False
 
 
 def test_has_data_channel_pruning(devices_v1_json: dict[str, Any]) -> None:
@@ -124,13 +138,14 @@ def test_get_devices_v1_tree_linking(devices_v1_json: dict[str, Any]) -> None:
     vue.auth_v1 = mock_auth
 
     devices = vue.get_devices_v1()
-    assert len(devices) == 4
+    assert len(devices) == 5
 
     dev_by_id = {d.device_id: d for d in devices}
     home = dev_by_id["F2410A0000000000000001"]
     garage = dev_by_id["A2237A0000000000000002"]
     evse = dev_by_id["D2301A0000000000000003"]
     kelwood = dev_by_id["A2304A0000000000000004"]
+    plug = dev_by_id["B0000C89100000000005e1"]
 
     # Home has Garage as child
     assert len(home.children) == 1
@@ -140,16 +155,19 @@ def test_get_devices_v1_tree_linking(devices_v1_json: dict[str, Any]) -> None:
     assert garage.parent_channel_id == "Mains"
     assert garage.parent_channel_num == "1,2,3"
 
-    # Garage has EV Charger as child
-    assert len(garage.children) == 1
-    assert garage.children[0] is evse
+    # Garage has EV Charger and smart plug as children
+    assert len(garage.children) == 2
+    assert set(garage.children) == {evse, plug}
     assert evse.parent_device_gid == garage.device_gid
     assert evse.parent_device_id == garage.device_id
     assert evse.parent_channel_id == "Mains"
     assert evse.parent_channel_num == "1,2,3"
+    assert plug.parent_device_gid == garage.device_gid
+    assert plug.parent_device_id == garage.device_id
 
     # Leaf and standalone devices have empty children
     assert len(evse.children) == 0
+    assert len(plug.children) == 0
     assert len(kelwood.children) == 0
     assert kelwood.parent_device_id is None
 
@@ -167,7 +185,7 @@ def test_get_devices_v1_include_channels_false(
     vue.auth_v1 = mock_auth
 
     devices = vue.get_devices_v1(include_channels=False)
-    assert len(devices) == 4
+    assert len(devices) == 5
     for d in devices:
         assert len(d.channels) == 0
 
