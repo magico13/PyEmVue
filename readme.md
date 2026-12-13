@@ -294,6 +294,30 @@ Gets the usage in the scale and unit provided over the given time range. Returns
 - **scale**: The time scale to check the usage over.
 - **unit**: The unit of measurement.
 
+### Get usage timeseries (V1 API)
+
+```python
+import datetime
+from pyemvue import PyEmVue
+
+vue = PyEmVue()
+vue.login(username='you@email.com', password='password')
+
+end = datetime.datetime.now(datetime.timezone.utc)
+start = end - datetime.timedelta(minutes=15)
+series = vue.get_usage_timeseries(
+    device_ids=[device.device_id for device in vue.get_devices_v1()],
+    start=start,
+    end=end,
+    scale='MINUTE',
+    energy_unit='KILOWATT_HOURS',
+)
+
+for device in series.device_usage_series:
+    for channel in device.channel_usage_series:
+        print(channel.channel_id, [point.value for point in channel.usages])
+```
+
 ### Toggle outlets
 
 ```python
@@ -436,6 +460,23 @@ for vehicle in vehicles:
     vehicleStatus = vue.get_vehicle_status(vehicle)
     print(f'\t{vehicleStatus.vehicle_gid} {vehicleStatus.vehicle_state} - Charging: {vehicleStatus.charging_state} Battery level: {vehicleStatus.battery_level}')
 ```
+
+## Login performance (0.19.1)
+
+`PyEmVue.login()` creates a boto3 Cognito client. Cognito sign-in is unauthenticated,
+but an ordinary `boto3.client(...)` still walks the AWS credential chain (including a
+probe of the EC2 metadata service) and uses botocore's 60 s connect timeout.
+
+This release:
+
+- Creates that client `UNSIGNED`, with 6 s connect / 10 s read timeouts and at most one retry.
+- Shares one Cognito client between the legacy and v1 `Auth` objects.
+- Downloads the user pool JWKS once per process, and no longer downloads it to read a token's expiry.
+- Skips the redundant refresh-token calls that used to follow a password login and the
+  creation of the v1 `Auth` object.
+- Adds `tools/measure_login.py`, which times a login against a made-up user (no credentials).
+
+See magico13/ha-emporia-vue#490.
 
 ### Async monitoring
 

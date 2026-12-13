@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 import warnings
-from typing import Any, Optional, Union
+from typing import Any, Optional, Sequence, Union
 import requests
 import datetime
 import json
@@ -31,6 +31,7 @@ from pyemvue.device import (
     VueDeviceChannel,
     VueDeviceChannelUsage,
     VueUsageDevice,
+    UsageTimeseries,
     ChannelType,
     Vehicle,
     VehicleStatus,
@@ -59,6 +60,7 @@ API_DEVICES_V1 = "customers/devices"
 API_CHANNELS_V1 = "customers/devices/channels"
 API_SITES_V1 = "customers/sites"
 API_DEVICES_USAGE_V1 = "customers/devices/usages"
+API_USAGE_TIMESERIES_V1 = "customers/devices/usage-timeseries"
 API_GET_EVSES = "devices/evses?device_ids={deviceIds}"
 API_EVSE_CONTROL = "customers/evse/control"
 API_EVSE_SETTINGS = "devices/evses/settings"
@@ -92,6 +94,12 @@ _V1_ENERGY_UNIT_MAP: dict[Union[Unit, str], str] = {
     "Dollars": "DOLLARS",
     "DOLLARS": "DOLLARS",
 }
+
+_V1_SCALE_MAP: dict[Union[Scale, str], str] = {
+    Scale.MINUTES_15: "FIFTEEN_MINUTES",
+    "MINUTES_15": "FIFTEEN_MINUTES",
+}
+
 
 API_MAINTENANCE = (
     "https://s3.amazonaws.com/com.emporiaenergy.manual.ota/maintenance/maintenance.json"
@@ -285,10 +293,9 @@ class PyEmVue(object):
         if not instant:
             instant = datetime.datetime.now(datetime.timezone.utc)
 
-        if hasattr(scale, "name"):
-            scale_val = scale.name
-        else:
-            scale_val = str(scale)
+        scale_val = _V1_SCALE_MAP.get(
+            scale, scale.name if isinstance(scale, Scale) else str(scale)
+        )
 
         unit_val = _V1_ENERGY_UNIT_MAP.get(energy_unit)
         if unit_val is None:
@@ -327,6 +334,39 @@ class PyEmVue(object):
                 devices[populated.device_gid] = populated
 
         return devices
+
+    def get_usage_timeseries(
+        self,
+        device_ids: Sequence[str],
+        start: datetime.datetime,
+        end: datetime.datetime,
+        scale: Union[Scale, str] = "SECOND",
+        energy_unit: Union[Unit, str] = "KILOWATT_HOURS",
+    ) -> UsageTimeseries:
+        """Read positional interval energy samples using the V1 API."""
+        auth = self.auth_v1 or self.auth
+        if not auth:
+            raise ValueError("Not authenticated. Call login() first.")
+        unit = _V1_ENERGY_UNIT_MAP.get(energy_unit)
+        if unit is None:
+            unit = (
+                energy_unit.name if isinstance(energy_unit, Unit) else str(energy_unit)
+            )
+        scale_val = _V1_SCALE_MAP.get(
+            scale, scale.name if isinstance(scale, Scale) else str(scale)
+        )
+        params = {
+            "device_ids": ",".join(device_ids),
+            "start": _format_time(start),
+            "end": _format_time(end),
+            "scale": scale_val,
+            "energy_unit": unit,
+        }
+        response = auth.request("get", API_USAGE_TIMESERIES_V1, params=params)
+        response.raise_for_status()
+        if not response.text:
+            return UsageTimeseries()
+        return UsageTimeseries().from_json_dictionary(response.json())
 
     def get_chart_usage(
         self,
@@ -729,7 +769,9 @@ class PyEmVue(object):
 
         if self.auth.tokens:
             self.username = self.auth.get_username()
-            # Setup V1 auth for newer API calls
+            # Setup V1 auth for newer API calls. It starts from the tokens that were
+            # just issued, so it needs no refresh round trip of its own, and it
+            # shares the Cognito client (and connection pool) of the legacy Auth.
             self.auth_v1 = Auth(
                 host=API_ROOT_V1,
                 username=self.username,
@@ -738,16 +780,10 @@ class PyEmVue(object):
                 tokens=self.auth.tokens,
                 token_updater=self._store_tokens,
                 as_bearer=True,
+                cognito_client=(
+                    self.auth.cognito.client if self.auth.cognito is not None else None
+                ),
             )
-            not_authorized_exc_v1 = (
-                (self.auth_v1.cognito.client.exceptions.NotAuthorizedException,)
-                if self.auth_v1.cognito is not None
-                else ()
-            )
-            try:
-                self.auth_v1.refresh_tokens()
-            except not_authorized_exc_v1:
-                return False
 
             self.customer = self.get_customer_details()
             self._store_tokens(self.auth.tokens)

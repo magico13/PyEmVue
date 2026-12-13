@@ -55,6 +55,12 @@ def usages_v1_json() -> dict[str, Any]:
 
 
 @pytest.fixture
+def timeseries_v1_json() -> dict[str, Any]:
+    """Return raw parsed V1 usage timeseries payload."""
+    return load_fixture("timeseries_v1.json")
+
+
+@pytest.fixture
 def evse_control_v1_json() -> dict[str, Any]:
     """Return raw parsed V1 EVSE control payload."""
     return load_fixture("evse_control_v1.json")

@@ -174,7 +174,6 @@ def get_customers_sites_v1() -> dict[str, Any]:
 
 
 @app.get("/v1/customers/devices/usages")
-@app.get("/v1/customers/devices/usage-timeseries")
 def get_customers_devices_usages_v1(
     device_gids: Optional[str] = None,
     deviceGids: Optional[str] = None,
@@ -191,6 +190,22 @@ def get_customers_devices_usages_v1(
         scale=scale,
         energy_unit=effective_unit,
     )
+
+
+@app.get("/v1/customers/devices/usage-timeseries")
+def get_customers_devices_usage_timeseries_v1(
+    device_ids: Optional[str] = None,
+    start: Optional[datetime.datetime] = None,
+    end: Optional[datetime.datetime] = None,
+    scale: str = "SECOND",
+    energy_unit: str = "KILOWATT_HOURS",
+) -> dict[str, Any]:
+    if start is None or end is None:
+        raise CustomException(400, "start and end are required")
+    try:
+        return state.get_usage_timeseries_v1(device_ids, start, end, scale, energy_unit)
+    except ValueError as error:
+        raise CustomException(400, str(error)) from error
 
 
 @app.get("/v1/customers/evse/control")
