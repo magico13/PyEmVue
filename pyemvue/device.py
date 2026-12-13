@@ -1057,6 +1057,7 @@ class EVSEDevice(object):
         self.device_description = ""
         self.connected = False
         self.connected_changed_time: Optional[datetime.datetime] = None
+        self.offline_since: Optional[datetime.datetime] = None
         self.time_zone = datetime.timezone.utc
         self.time_zone_string = "UTC"
         self.billing_cycle_start_day = 0
@@ -1184,6 +1185,12 @@ class EVSEDevice(object):
                 self.connected_changed_time = parse(js["connected_changed_time"])
             except Exception:
                 self.connected_changed_time = None
+        offline = js.get("offline_since") or js.get("offlineSince")
+        if offline:
+            try:
+                self.offline_since = parse(offline)
+            except (ValueError, OverflowError):
+                self.offline_since = None
         timezone_string = js.get("time_zone")
         if timezone_string:
             self.time_zone_string = timezone_string

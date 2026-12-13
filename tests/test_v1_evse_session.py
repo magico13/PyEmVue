@@ -265,6 +265,8 @@ def test_get_devices_status_v1_dual_schema() -> None:
                 "device_gid": 1003,
                 "load_gid": 9001,
                 "charger_status": "CHARGING",
+                "connected": False,
+                "offline_since": "2026-05-01T08:00:00Z",
             }
         ],
         "outlets": [
@@ -306,6 +308,10 @@ def test_get_devices_status_v1_dual_schema() -> None:
     assert isinstance(chargers[0], ChargerDevice)
     assert chargers[0].device_id == "D2301A0000000000000003"
     assert chargers[0].status == "CHARGING"
+    assert chargers[0].connected is False
+    assert chargers[0].offline_since == datetime.datetime(
+        2026, 5, 1, 8, 0, tzinfo=datetime.timezone.utc
+    )
 
     assert dev.connected is True
     assert dev.device_id == "D2301A0000000000000003"
