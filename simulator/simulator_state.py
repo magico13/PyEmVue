@@ -827,7 +827,9 @@ class SimulatorState(object):
             outlets=self.outlets,
         )
 
-    def get_status_v1(self) -> dict[str, Any]:
+    def get_status_v1(
+        self, command_acknowledged: Optional[bool] = None
+    ) -> dict[str, Any]:
         evses = []
         for d in self.devices:
             if d.evCharger is not None:
@@ -856,6 +858,11 @@ class SimulatorState(object):
         outlets = []
         for d in self.devices:
             if d.outlet is not None:
+                offline_str = (
+                    _format_time(d.deviceConnected.offlineSince)
+                    if d.deviceConnected.offlineSince
+                    else None
+                )
                 outlets.append({
                     "device_id": d.manufacturerDeviceId,
                     "deviceId": d.manufacturerDeviceId,
@@ -865,6 +872,9 @@ class SimulatorState(object):
                     "loadGid": d.outlet.loadGid,
                     "outlet_on": d.outlet.outletOn,
                     "outletOn": d.outlet.outletOn,
+                    "connected": d.deviceConnected.connected,
+                    "offline_since": offline_str,
+                    "offlineSince": offline_str,
                 })
         devices_conn = []
         for d in self.devices:
@@ -880,6 +890,7 @@ class SimulatorState(object):
             })
 
         return {
+            "command_acknowledged": command_acknowledged,
             "evses": evses,
             "evChargers": evses,
             "outlets": outlets,
@@ -1029,6 +1040,81 @@ class SimulatorState(object):
                     self.set_channel_1min_watts(dev.deviceGid, "1,2,3", rate * 240)
                 success_ids.append(dev_id)
         return {"success": success_ids}
+
+    def get_outlets_v1(self, device_ids: Optional[list[str]] = None) -> dict[str, Any]:
+        """Return V1 smart plug details matching GET /v1/devices/outlets."""
+        success_list: list[dict[str, Any]] = []
+        matched_ids: set[str] = set()
+        for d in self.devices:
+            if d.outlet is None:
+                continue
+            if (
+                device_ids is not None
+                and d.manufacturerDeviceId not in device_ids
+                and str(d.deviceGid) not in device_ids
+            ):
+                continue
+            matched_ids.add(d.manufacturerDeviceId)
+            matched_ids.add(str(d.deviceGid))
+            parent_dev = self.get_device_by_gid(d.parentDeviceGid)
+            parent_device_id = parent_dev.manufacturerDeviceId if parent_dev else None
+            parent_channel_num: Any = (
+                int(d.parentChannelNum)
+                if d.parentChannelNum and d.parentChannelNum.isdigit()
+                else d.parentChannelNum
+            )
+            connected_changed = _format_time(
+                d.deviceConnected.offlineSince or self.customer.createdAt
+            )
+            success_list.append(
+                {
+                    "device_id": d.manufacturerDeviceId,
+                    "category": "OUTLET",
+                    "name": d.locationProperties.deviceName or "",
+                    "device_description": None,
+                    "connected": d.deviceConnected.connected,
+                    "connected_changed_time": connected_changed,
+                    "time_zone": d.locationProperties.timeZone,
+                    "firmware": d.firmware,
+                    "latitude": d.locationProperties.latitudeLongitude.latitude,
+                    "longitude": d.locationProperties.latitudeLongitude.longitude,
+                    "parent_device_id": parent_device_id,
+                    "parent_channel_num": parent_channel_num,
+                    "excess_solar_configured": False,
+                    "peak_demand_configured": False,
+                    "energy_management_active": "NONE",
+                    "energy_managements_configured": [],
+                    "energy_managements_active": [],
+                    "outlet_on": d.outlet.outletOn,
+                }
+            )
+        error_list = (
+            [dev_id for dev_id in device_ids if dev_id not in matched_ids]
+            if device_ids is not None
+            else []
+        )
+        return {"success": success_list, "error": error_list}
+
+    def set_device_settings_v1(
+        self,
+        device_id: str,
+        device_type: str,
+        outlet_on: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Update V1 device settings and return a status snapshot."""
+        dev = self.get_device_by_id(device_id) if device_id else None
+        if dev is None:
+            raise LookupError(f"Device {device_id} not found")
+        if device_type.strip().upper() != "OUTLET":
+            raise ValueError(f"Unsupported device_type: {device_type}")
+        if dev.outlet is None:
+            raise ValueError(f"Device {device_id} is not an outlet")
+        if outlet_on is None:
+            raise ValueError("outlet_on is required for OUTLET settings")
+        if not dev.deviceConnected.connected:
+            raise ValueError(f"Device {device_id} is not connected")
+        dev.outlet.outletOn = bool(outlet_on)
+        return self.get_status_v1(command_acknowledged=True)
 
     def get_excess_generation_monitors(self) -> dict[str, Any]:
         monitors = []

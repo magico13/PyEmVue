@@ -11,6 +11,7 @@ from simulator.models import (
     CreateOutletRequest,
     CreateVueRequest,
     CustomerDevicesResponse,
+    DeviceSettingsRequest,
     DeviceUsageResponse,
     EvseControlCommandRequest,
     EvseSettingsRequest,
@@ -237,14 +238,38 @@ def get_devices_evses(device_ids: Optional[str] = None) -> dict[str, Any]:
 
 @app.put("/v1/devices/evses/settings")
 @app.put("/devices/evses/settings")
-@app.put("/v1/customers/devices/settings")
-@app.put("/customers/devices/settings")
 def put_devices_evses_settings(payload: EvseSettingsRequest) -> dict[str, Any]:
     settings_dicts = [
         {"device_id": item.device_id, "charge_rate_amps": item.charge_rate_amps}
         for item in payload.settings
     ]
     return state.set_evse_settings_v1(settings_dicts)
+
+
+@app.get("/v1/devices/outlets")
+@app.get("/devices/outlets")
+def get_devices_outlets(device_ids: Optional[str] = None) -> dict[str, Any]:
+    ids = (
+        [x.strip() for x in device_ids.split(",") if x.strip()]
+        if device_ids
+        else None
+    )
+    return state.get_outlets_v1(ids)
+
+
+@app.put("/v1/customers/devices/settings")
+@app.put("/customers/devices/settings")
+def put_customers_devices_settings(payload: DeviceSettingsRequest) -> dict[str, Any]:
+    try:
+        return state.set_device_settings_v1(
+            device_id=payload.device_id,
+            device_type=payload.device_type,
+            outlet_on=payload.outlet_on,
+        )
+    except LookupError as err:
+        raise CustomException(404, str(err)) from err
+    except ValueError as err:
+        raise CustomException(400, str(err)) from err
 
 
 @app.get("/v1/customers/excess-generation")

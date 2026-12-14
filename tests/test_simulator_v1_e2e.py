@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from pyemvue.enums import Unit
 from pyemvue.device import ChargerDevice, OutletDevice, VueDevice
 from pyemvue.pyemvue import PyEmVue
-from simulator.main import app
+from simulator.main import app, state as simulator_state
 
 
 @pytest.fixture
@@ -366,3 +366,99 @@ def test_simulator_v1_sse_stream_endpoint() -> None:
     assert response.status_code == 200
     assert "text/event-stream" in response.headers["content-type"]
     assert "DEVICE_STATUS" in response.text
+
+
+def test_simulator_v1_get_outlets(simulated_vue: PyEmVue) -> None:
+    """Validate get_outlets_v1 returns plug details including mixed parent channel formats."""
+    plugs = simulated_vue.get_outlets_v1(
+        ["B0000C89109103c1001", "B0000C89109103c1004", "UNKNOWN_PLUG"]
+    )
+    assert len(plugs) == 2
+
+    plugs_by_id = {plug.device_id: plug for plug in plugs}
+    plug1 = plugs_by_id["B0000C89109103c1001"]
+    assert plug1.name == "plug1"
+    assert plug1.outlet_on is True
+    assert plug1.connected is True
+    assert plug1.connected_changed_time is not None
+
+    plug4 = plugs_by_id["B0000C89109103c1004"]
+    assert plug4.name == "plug4"
+    assert plug4.outlet_on is False
+    assert plug4.connected is True
+
+
+def test_simulator_v1_set_outlet_state_online_toggle(
+    simulated_vue: PyEmVue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validate set_outlet_state toggles an online smart plug and returns status snapshot."""
+    plug1_dev = simulator_state.get_device_by_id("B0000C89109103c1001")
+    assert plug1_dev is not None and plug1_dev.outlet is not None
+    monkeypatch.setattr(plug1_dev.outlet, "outletOn", plug1_dev.outlet.outletOn)
+
+    acknowledged, outlets = simulated_vue.set_outlet_state(
+        "B0000C89109103c1001", enabled=False
+    )
+    assert acknowledged is True
+    outlets_by_id = {o.device_id: o for o in outlets}
+    assert outlets_by_id["B0000C89109103c1001"].outlet_on is False
+    assert outlets_by_id["B0000C89109103c1001"].connected is True
+
+    status_outlets, _ = simulated_vue.get_devices_status()
+    status_by_id = {o.device_id: o for o in status_outlets}
+    assert status_by_id["B0000C89109103c1001"].outlet_on is False
+
+    acknowledged_on, outlets_on = simulated_vue.set_outlet_state(
+        "B0000C89109103c1001", enabled=True
+    )
+    assert acknowledged_on is True
+    assert {o.device_id: o for o in outlets_on}["B0000C89109103c1001"].outlet_on is True
+
+
+def test_simulator_v1_set_outlet_state_offline_rejection(
+    simulated_vue: PyEmVue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validate set_outlet_state rejects offline plugs with HTTP 400 and status reports offline_since."""
+    plug2_dev = simulator_state.get_device_by_id("B0000C89109103c1002")
+    assert plug2_dev is not None and plug2_dev.outlet is not None
+    offline_ts = datetime.datetime(2026, 12, 1, 12, 0, tzinfo=datetime.timezone.utc)
+    monkeypatch.setattr(plug2_dev.deviceConnected, "connected", False)
+    monkeypatch.setattr(plug2_dev.deviceConnected, "offlineSince", offline_ts)
+
+    status_outlets, _ = simulated_vue.get_devices_status()
+    plug2_status = next(o for o in status_outlets if o.device_id == "B0000C89109103c1002")
+    assert plug2_status.connected is False
+    assert plug2_status.offline_since == offline_ts
+
+    with pytest.raises(requests.HTTPError) as exc_info:
+        simulated_vue.set_outlet_state("B0000C89109103c1002", enabled=True)
+    assert exc_info.value.response is not None
+    assert exc_info.value.response.status_code == 400
+    assert "not connected" in exc_info.value.response.text
+
+
+def test_simulator_v1_device_settings_validation_errors() -> None:
+    """Validate PUT /v1/customers/devices/settings returns 404 for unknown and 400 for non-outlet devices."""
+    client = TestClient(app)
+
+    unknown_resp = client.put(
+        "/v1/customers/devices/settings",
+        json={
+            "device_id": "NONEXISTENT_SERIAL",
+            "device_type": "OUTLET",
+            "outlet_on": True,
+        },
+    )
+    assert unknown_resp.status_code == 404
+
+    vue_dev = simulator_state.get_device_by_gid(1000)
+    assert vue_dev is not None
+    non_outlet_resp = client.put(
+        "/v1/customers/devices/settings",
+        json={
+            "device_id": vue_dev.manufacturerDeviceId,
+            "device_type": "OUTLET",
+            "outlet_on": True,
+        },
+    )
+    assert non_outlet_resp.status_code == 400
