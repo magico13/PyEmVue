@@ -39,7 +39,7 @@ jobs:
     publish-to-pypi:
       name: >-
         Publish to PyPI
-      if: startsWith(github.ref, 'refs/tags/')  # only publish to PyPI on tag pushes
+      if: github.repository == 'magico13/PyEmVue' && startsWith(github.ref, 'refs/tags/')  # only publish to PyPI on upstream tag pushes
       needs:
       - build
       runs-on: ubuntu-latest
@@ -95,6 +95,7 @@ jobs:
   
     publish-to-testpypi:
       name: Publish to TestPyPI
+      if: github.repository == 'magico13/PyEmVue'
       needs:
       - build
       runs-on: ubuntu-latest
