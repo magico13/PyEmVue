@@ -18,7 +18,7 @@ The check for if the servers are down for maintenance is rather simple in that i
 
 Root url for the api server is `https://api.emporiaenergy.com`
 
-Authorization is provided through "authtoken" key in the header, not by a standard bearer token. The authtoken and corresponding refresh and id tokens are gotten from authenticating with AWS, currently done through the [Warrant](https://github.com/capless/warrant) library in this library.
+Authorization is provided through "authtoken" key in the header, not by a standard bearer token. The authtoken and corresponding refresh and id tokens are gotten from authenticating with AWS, currently done through the [pycognito](https://github.com/pvizeli/pycognito) library in this library.
 
 ## Get customer details
 
@@ -248,6 +248,12 @@ Valid scales: `[1S, 1MIN, 1H, 1D, 1W, 1MON, 1Y]`
 }
 ```
 
+## getCurrentMonthPeakDemand - Current month peak demand
+
+GET `/AppAPI?apiMethod=getCurrentMonthPeakDemand&deviceGid={deviceGid}`
+
+Returns the current month's measured 15-minute peak demand (in kW) and timestamp for the specified monitor (`deviceGid`).
+
 ## Get list of outlets
 
 GET `/customers/outlets`
@@ -431,14 +437,14 @@ Naming differs from the legacy api: fields are `snake_case`, hardware is identif
 
 ## Units and scales
 
-`/v1/customers/devices/usages` takes upper-case names, unlike `/AppAPI`:
+`/v1/customers/devices/usages` and `/v1/customers/devices/usage-timeseries` take upper-case names, unlike `/AppAPI`:
 
 | Parameter | `/AppAPI` | V1 |
 | --- | --- | --- |
 | `energyUnit` / `energy_unit` | `KilowattHours`, `Voltage`, `AmpHours`, `Dollars` | `KILOWATT_HOURS`, `VOLTAGE`, `AMP_HOURS`, `DOLLARS` |
-| `scale` | `1S`, `1MIN`, `1H`, `1D`, ... | `SECOND`, `MINUTE`, `HOUR`, `DAY`, ... |
+| `scale` | `1S`, `1MIN`, `15MIN`, `1H`, `1D`, ... | `SECOND`, `MINUTE`, `FIFTEEN_MINUTES`, `HOUR`, `DAY`, ... |
 
-Only `SECOND` has been observed in captured traffic. Note that the amp-hours unit is `AMP_HOURS` (with an underscore). With `AMP_HOURS` the aggregate `Mains` channel has been observed to return `"usage": null`; the `Mains_A` and `Mains_B` channels return values.
+For `/usages`, only `SECOND` has been observed in captured traffic. Note that the amp-hours unit is `AMP_HOURS` (with an underscore). With `AMP_HOURS` the aggregate `Mains` channel has been observed to return `"usage": null`; the `Mains_A` and `Mains_B` channels return values.
 
 ## Get devices
 
@@ -672,6 +678,60 @@ GET `/customers/devices/usages?device_gids=1234,2345&instant=2026-01-01T12:00:00
 
 Channels are named `Mains`, `Mains_A`, `Mains_B`, `Branch_<n>` and `Balance`. A `nested_devices` entry has the same shape as a `device_usages` entry.
 
+## Get device usage timeseries
+
+GET `/customers/devices/usage-timeseries?device_ids=MONITOR_SERIAL&start=2026-11-02T12:00:00Z&end=2026-11-02T12:03:00Z&scale=MINUTE&energy_unit=KILOWATT_HOURS`
+
+`device_ids` is a comma-separated list of serials, and `start` and `end` are ISO 8601 UTC timestamps. See [Units and scales](#units-and-scales) for accepted `scale` and `energy_unit` values.
+
+Each channel's `usages` array contains positional interval samples covering the requested window. Individual elements may be `null` or carry an optional `attribute` (`GAP_FILLED`, `PARTIAL`, `MISSING`, or `FUTURE`).
+
+### Response
+
+```json
+{
+    "start": "2026-11-02T12:00:00Z",
+    "end": "2026-11-02T12:03:00Z",
+    "scale": "MINUTE",
+    "energy_unit": "KILOWATT_HOURS",
+    "device_usage_series": [
+        {
+            "device_id": "MONITOR_SERIAL",
+            "channel_usage_series": [
+                {
+                    "device_id": "SUBPANEL_SERIAL",
+                    "channel_id": "Branch_2",
+                    "built_in": false,
+                    "usages": [
+                        {
+                            "value": 0.05,
+                            "percentage": 12.5,
+                            "raw_usage": 0.05,
+                            "included_in_total_usage": true
+                        },
+                        null,
+                        {
+                            "value": -0.25,
+                            "attribute": "GAP_FILLED"
+                        }
+                    ]
+                },
+                {
+                    "device_id": "MONITOR_SERIAL",
+                    "channel_id": "Mains",
+                    "built_in": true,
+                    "usages": [
+                        {"value": 0.12},
+                        {"value": 0.13, "attribute": "PARTIAL"},
+                        {"value": null, "attribute": "MISSING"}
+                    ]
+                }
+            ]
+        }
+    ]
+}
+```
+
 ## Get EV chargers
 
 GET `/devices/evses?device_ids=EVSE_SERIAL`
@@ -820,3 +880,28 @@ POST `/customers/energy-monitor/excess-generation` sets it:
 ```
 
 `loads[].load_gid` is the `load_gid` of an EV charger from the devices response. The `solar_window`, `sunrise` and `sunset` fields are passed through unchanged by the library.
+
+## Peak demand
+
+GET `/customers/peak-demand` returns customer-level peak demand monitor eligibility and status.
+
+GET `/customers/energy-monitor/peak-demand?device_id=MONITOR_SERIAL` returns the peak demand configuration (`enabled`, `demand_goal_kwatts`, and `loads`) for one monitor.
+
+POST `/customers/energy-monitor/peak-demand` sets it:
+
+```json
+{
+    "device_id": "MONITOR_SERIAL",
+    "enabled": true,
+    "demand_goal_kwatts": 10.5,
+    "loads": [
+        {"load_gid": 3456, "enabled": true}
+    ]
+}
+```
+
+## Real-time device status stream
+
+GET `/customers/stream?event_types=DEVICE_STATUS`
+
+Opens a Server-Sent Events (`Accept: text/event-stream`) stream using Bearer token authorization. Emits `DEVICE_STATUS.COMPLETE` (initial full state snapshot) and `DEVICE_STATUS.DELTA` (incremental state updates) events carrying device connectivity, EV charger, and smart plug status payloads.
