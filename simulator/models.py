@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime
 from typing import TYPE_CHECKING, Any, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 def _format_time(time: datetime.datetime) -> str:
@@ -33,6 +33,11 @@ class SimulatorCustomer(SimulatorBase):
     firstName: str
     lastName: str
     createdAt: datetime.datetime
+    # Live GET /customers carries an actor envelope the library ignores but
+    # the real API always returns; mirror it for strict fidelity
+    actor: dict[str, Any] = {
+        "json": {"empty": False, "mapType": "SimulatorActor"},
+    }
 
 
 class SimulatorOutlet(SimulatorBase):
@@ -91,6 +96,9 @@ class SimulatorChannel(SimulatorBase):
     channelTypeGid: Optional[int]
     type: str
     parentChannelNum: Optional[str] = None
+    # Legacy channels carry channelId ("Mains", "Branch_N") and mergedChannelId
+    channelId: Optional[str] = None
+    mergedChannelId: Optional[str] = None
 
 
 class SimulatorLatitudeLongitude(SimulatorBase):
@@ -105,9 +113,10 @@ class SimulatorLocationInformation(SimulatorBase):
     numElectricCars: str = "0"
     locationType: str = "houseMultiLevel"
     numPeople: str = "4"
-    swimmingPool: str = "false"
-    hotTub: str = "false"
+    # Live locationInformation carries primaryVehicle(Brand) only; EVSEs
+    # include them, monitors/outlets omit the keys entirely
     primaryVehicle: Optional[str] = None
+    primaryVehicleBrand: Optional[str] = None
 
 
 class SimulatorLocationProperties(SimulatorBase):
@@ -117,11 +126,13 @@ class SimulatorLocationProperties(SimulatorBase):
     deviceName: Optional[str]
     displayName: Optional[str]
     deviceGid: int
-    zipCode: str
     billingCycleStartDay: int
     usageCentPerKwHour: float
     peakDemandDollarPerKw: float
-    locationInformation: SimulatorLocationInformation
+    locationInformation: Optional[SimulatorLocationInformation] = None
+    # Live locationProperties carries utilityRateMods (null here); zipCode
+    # belongs to the separate device-properties endpoint, not this payload
+    utilityRateMods: Optional[Any] = None
 
 
 class SimulatorSubDevice(SimulatorBase):
@@ -146,6 +157,13 @@ class SimulatorDevice(SimulatorBase):
     deviceConnected: SimulatorDeviceConnected
     devices: list[SimulatorSubDevice]
     channels: list[SimulatorChannel]
+    # Legacy device entries carry combinedVue (string or null) and primaryVueGid
+    combinedVue: Optional[str] = None
+    primaryVueGid: Optional[int] = None
+    # Live accounts can have monitors listed as unavailable for excess
+    # generation; such monitors are reported separately from eligible ones.
+    # Internal simulator state only — not part of any live payload.
+    unavailable: bool = Field(default=False, exclude=True)
 
 
 class CustomerDevicesResponse(SimulatorBase):
@@ -175,12 +193,6 @@ class SimulatorLoad(SimulatorBase):
     warningText: Optional[str]
 
 
-class StatusResponse(SimulatorBase):
-    devicesConnected: list[SimulatorDeviceConnected]
-    evChargers: list[SimulatorCharger]
-    loads: list[SimulatorLoad]
-    batteries: list[dict[str, Any]]
-    outlets: list[SimulatorOutlet]
 
 
 class CreateOutletRequest(SimulatorBase):

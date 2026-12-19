@@ -28,8 +28,10 @@ from simulator.simulator_state import SimulatorState
 
 state = SimulatorState()
 
-# Set up a default home with an 8 channel Vue, 4 outlets, and 1 EV charger
+# Set up a default home with an 8 channel Vue, 4 outlets, and 1 EV charger,
+# plus a second monitor reported unavailable by the energy-monitor endpoints
 state.add_vue(1000, "Home", channelCount=8)
+state.add_vue(1006, "Garage", channelCount=0, unavailable=True)
 state.add_outlet(1001, "plug1", True, parentDeviceGid=1000, parentChannelNum="1")
 state.add_outlet(1002, "plug2", False, parentDeviceGid=1000, parentChannelNum="1")
 state.add_outlet(1003, "plug3", True, parentDeviceGid=1000, parentChannelNum="4")
@@ -115,15 +117,21 @@ def get_devices_channels_channelTypes() -> list[ChannelType]:
     return state.channel_types
 
 
-@app.get("/customers/devices/status")
 @app.get("/v1/customers/devices/status")
-def get_customers_devices_status(
+def get_customers_devices_status_v1(
     authorization: Optional[str] = Header(None),
     authtoken: Optional[str] = Header(None),
 ) -> Any:
     if authorization is not None and not authorization.startswith("Bearer "):
         raise CustomException(401, "Invalid Bearer token")
     return state.get_status_v1()
+
+
+@app.get("/customers/devices/status")
+def get_customers_devices_status_legacy() -> Any:
+    # Legacy route keeps the older camelCase payload (loads, evChargers,
+    # devicesConnected); the V1 route above serves the snake_case shape
+    return state.get_status()
 
 
 @app.put("/devices/outlet")

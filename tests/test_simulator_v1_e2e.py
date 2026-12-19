@@ -59,7 +59,7 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
 ) -> None:
     """Validate get_devices_v1 retrieves multi-device topology, builds tree hierarchy, and parses CT data."""
     devices = simulated_vue.get_devices_v1()
-    assert len(devices) == 6
+    assert len(devices) == 7  # Vue + unavailable Vue + 4 plugs + EV charger
 
     dev_by_gid = {d.device_gid: d for d in devices}
     home = dev_by_gid[1000]
@@ -114,21 +114,24 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
     assert len(active_branches) == 8
     assert len(empty_branches) == 8
 
-    # Verify EVSE device representation
+    # Verify EVSE device representation. Live V1 device entries carry no
+    # nested evCharger object and no rate/status fields, so the library
+    # falls back to its flat-entry defaults (charger_on True, 48A cap);
+    # real rates live on the status and /v1/devices/evses endpoints
     assert evse.device_type == "EV_CHARGER"
     assert evse.ev_charger is not None
     assert isinstance(evse.ev_charger, ChargerDevice)
     assert evse.ev_charger.category == "EVSE"
     assert evse.ev_charger.charger_on is True
-    assert evse.ev_charger.max_charging_rate == 40
+    assert evse.ev_charger.max_charging_rate == 48
 
 
 def test_simulator_v1_get_channels_topology(simulated_vue: PyEmVue) -> None:
     """Validate get_channels queries V1 channel topology with nested devices."""
     channel_devices = simulated_vue.get_channels()
-    assert len(channel_devices) == 1
+    assert len(channel_devices) == 2  # Home monitor + unavailable Garage monitor
 
-    root_dev = channel_devices[0]
+    root_dev = next(dev for dev in channel_devices if dev.device_gid == 1000)
     assert root_dev.device_gid == 1000
 
     channels_by_id = {ch.channel_id: ch for ch in root_dev.channels}
@@ -158,7 +161,7 @@ def test_simulator_v1_get_sites(simulated_vue: PyEmVue) -> None:
     assert site.time_zone == "America/New_York"
     assert site.latitude == pytest.approx(40.0)
     assert site.longitude == pytest.approx(-74.0)
-    assert len(site.device_ids) == 6
+    assert len(site.device_ids) == 7
     assert site.service_address is not None
     assert site.service_address["city"] == "Denver"
 
@@ -241,8 +244,9 @@ def test_simulator_v1_evse_control_26_metrics(simulated_vue: PyEmVue) -> None:
     status = simulated_vue.get_evse_control("1005")
     assert status is not None
 
-    # Verify all 26 telemetry metrics
-    assert status.device_id == "D2112A04B4AC6C4523421"
+    # Verify all 26 telemetry metrics. The live payload has no device_id key;
+    # the library backfills it from the request parameter.
+    assert status.device_id == "1005"
     assert status.session_active is True
     assert status.energy_delivered == pytest.approx(12.35)
     assert status.cost == pytest.approx(1.48)
@@ -254,7 +258,8 @@ def test_simulator_v1_evse_control_26_metrics(simulated_vue: PyEmVue) -> None:
     assert status.fault_code is None
     assert status.charger_status == "CHARGING"
     assert status.button_action == "MANAGE"
-    assert status.subtext_type is None
+    # Live reports subtext_type under status while excess solar is engaged
+    assert status.subtext_type == "EXCESS_SOLAR"
     assert status.subtext_parameters == ["2026-11-01T20:00:00Z"]
     assert status.button_behavior == "OVERRIDE_EXCESS_SOLAR"
     assert status.charging_rate_controller == "EXCESS_SOLAR"
@@ -328,12 +333,16 @@ def test_simulator_v1_excess_solar_discovery_and_configuration(
     simulated_vue: PyEmVue,
 ) -> None:
     """Validate excess generation monitors discovery and dynamic load configuration."""
-    # 1. Discover monitors with solar generation CTs
+    # 1. Discover monitors with solar generation CTs; the seeded Garage
+    # monitor is reported unavailable (bare device id, like the live account)
     eg_monitors = simulated_vue.get_excess_generation_monitors()
     assert eg_monitors is not None
     assert len(eg_monitors.monitors) == 1
     assert eg_monitors.monitors[0].device_id == "A2112A04B4AC67B2B548201"
     assert eg_monitors.monitors[0].enabled is True
+    assert eg_monitors.unavailable_monitors == [
+        simulator_state.get_device_by_gid(1006).manufacturerDeviceId
+    ]
 
     # 2. Query initial excess solar configuration
     config = simulated_vue.get_excess_generation("A2112A04B4AC67B2B548201")
@@ -472,16 +481,24 @@ def test_simulator_v1_peak_demand_config_routes(
     """Validate peak demand monitor list and per-monitor config GET/POST round trip."""
     client = TestClient(app)
 
-    # Customer-level monitor list reflects the VUE monitor's stored config
+    # Customer-level monitor list reflects the VUE monitors' stored configs
+    # (the Garage monitor is listed too; the unavailable flag only affects
+    # the excess-generation endpoints)
     monitors = simulated_vue.get_peak_demand_monitors()
     assert monitors is not None
     vue_serial = simulator_state.get_device_by_gid(1000).manufacturerDeviceId
+    garage_serial = simulator_state.get_device_by_gid(1006).manufacturerDeviceId
     assert monitors["peak_demands"] == [
         {
             "device_id": vue_serial,
             "enabled": False,
             "demand_goal_kwatts": 9.0,
-        }
+        },
+        {
+            "device_id": garage_serial,
+            "enabled": False,
+            "demand_goal_kwatts": 6.0,
+        },
     ]
 
     # Unknown monitor falls back to a disabled default config. The live
@@ -557,19 +574,27 @@ def test_simulator_v1_status_and_device_list_fidelity_fields(
     """Validate status and device list carry the fields the live API returns."""
     client = TestClient(app)
 
-    status = client.get("/customers/devices/status").json()
+    status = client.get("/v1/customers/devices/status").json()
     assert status["monitors"] == [
         {
             "device_id": "A2112A04B4AC67B2B548201",
-            "deviceId": "A2112A04B4AC67B2B548201",
             "device_gid": 1000,
-            "deviceGid": 1000,
             "connected": True,
             "offline_since": None,
-            "offlineSince": None,
-        }
+        },
+        {
+            "device_id": simulator_state.get_device_by_gid(1006).manufacturerDeviceId,
+            "device_gid": 1006,
+            "connected": True,
+            "offline_since": None,
+        },
     ]
+    # Live V1 status is snake_case only; no camelCase aliases or legacy keys
+    assert "evChargers" not in status
+    assert "devicesConnected" not in status
     evse = status["evses"][0]
+    assert "chargerOn" not in evse
+    assert "chargingRate" not in evse
     assert evse["temperature_derated"] is False
     assert evse["active_energy_managements"] == []
     assert evse["overridden_energy_managements"] == []

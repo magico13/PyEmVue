@@ -586,6 +586,38 @@ def test_evse_device_canonical_and_legacy_alias_parity() -> None:
     assert non_evse.evse is None
     assert non_evse.ev_charger is None
 
+    # Live V1 device lists carry no nested evCharger object; a flat EVSE
+    # entry must still deserialize via the category == "EVSE" fallback
+    flat_evse = VueDevice().from_json_dictionary(
+        {
+            "device_gid": 3003,
+            "device_id": "D2301A0000000000000005",
+            "model": "VVDN01",
+            "category": "EVSE",
+            "device_type": "EV_CHARGER",
+            "evse_model": "Classic",
+            "breaker_pin": "1313",
+        }
+    )
+    assert flat_evse.ev_charger is not None
+    assert flat_evse.ev_charger.evse_model == "Classic"
+    assert flat_evse.ev_charger.breaker_pin == "1313"
+    # A populated nested dict still wins when present (backward compat)
+    nested = VueDevice().from_json_dictionary(
+        {
+            "device_gid": 3004,
+            "model": "VVDN01",
+            "evCharger": {
+                "device_gid": 3004,
+                "charge_rate_amps": 24,
+                "max_charge_rate_amps": 40,
+            },
+        }
+    )
+    assert nested.ev_charger is not None
+    assert nested.ev_charger.charging_rate == 24
+    assert nested.ev_charger.max_charging_rate == 40
+
 
 def test_legacy_charger_methods_emit_deprecation_warning() -> None:
     """Validate get_chargers() and update_charger() emit DeprecationWarning while remaining functional."""

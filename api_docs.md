@@ -244,7 +244,7 @@ GET `/customers/devices/usages?device_gids=1234,2345&instant=2026-01-01T12:00:00
 
 `device_gids` is a comma-separated list. See [Units and scales](#units-and-scales) for accepted values.
 
-Note: the `/v1/customers/devices` response includes vehicle entries with `device_gid: 0`. The usages endpoint rejects gid 0 with HTTP 403, so filter out non-positive gids before batching.
+Note: the `/v1/customers/devices` response may include vehicle entries (from the discontinued SmartCar integration — see the deprecation note at the top of the Legacy API section) with `device_gid: 0`. The usages endpoint rejects gid 0 with HTTP 403, so filter out non-positive gids before batching.
 
 ### Response
 
@@ -520,6 +520,17 @@ Opens a Server-Sent Events (`Accept: text/event-stream`) stream using Bearer tok
 
 > [!NOTE]
 > The V1 API (previous section) is the preferred interface; these legacy endpoints are kept for backward compatibility.
+
+> [!WARNING]
+> **Vehicle endpoints are deprecated.** Emporia discontinued its SmartCar EV
+> integration in February 2024 (app version 3.8.0). `GET /customers/vehicles`
+> and `GET /vehicles/v2/settings?vehicleGid=...` only return data for vehicles
+> added to the Emporia app before February 6, 2024, and vehicle status
+> typically reports `"status": "Unavailable"` with no `settings` payload.
+> `pyemvue`'s `get_vehicles()` / `get_vehicle_status()` are kept for backward
+> compatibility only and are not actively supported going forward. Emporia EV
+> chargers are unaffected and do not require this integration. See
+> [Emporia's developer access article](https://help.emporiaenergy.com/en/articles/13297125-developer-access-future-integrations).
 
 Root url for the api server is `https://api.emporiaenergy.com`
 

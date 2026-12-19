@@ -115,6 +115,8 @@ print("now:", updated.outlet_on)
 
 One intentional fidelity difference: the live API's write responses are eventually consistent, so a plug or EVSE change can take a second or two to show up in a follow-up read. The simulator applies state changes immediately, so simulator tests can re-read without waiting. Code that scripts live write/read cycles should still allow for that lag.
 
+Response shapes were verified against the live API with a read-only, shapes-only comparison: every route the library parses now returns the same key set and value types as live, with two deliberate exceptions. The legacy `/customers/devices/status` route returns the legacy camelCase shape (`batteries`, `devicesConnected`, `evChargers`, `loads`, `outlets`) while `/v1/customers/devices/status` returns the snake_case-only V1 shape. Remaining differences are account-data dependent (fields that are null on the comparison account but populated elsewhere, e.g. `offline_since`, `next_event`, site data).
+
 ### Manipulating mock state
 
 The simulator-only endpoint `PUT /simulator/device/{deviceGid}/channel/{channelNum}/usage` lets you inject usage values so you can test how your code reacts to specific readings:
@@ -130,8 +132,8 @@ requests.put(
 
 ## What it covers
 
-- V1 endpoints (the priority): `/v1/customers/devices`, `/v1/customers/sites`, `/v1/customers/devices/usages`, `/v1/customers/devices/usage-timeseries`, `/v1/customers/devices/status`, EV charger control, excess-solar and peak-demand config, device status streams
-- Legacy endpoints: `/customers`, `/customers/devices`, `/AppAPI` (device-list usages, chart usage, current-month peak demand), outlet/charger control — still present for backward compatibility, but new work should target the V1 endpoints
+- V1 endpoints (the priority): `/v1/customers/devices`, `/v1/customers/sites`, `/v1/customers/devices/usages`, `/v1/customers/devices/usage-timeseries`, `/v1/customers/devices/status`, `/v1/devices/evses`, `/v1/devices/outlets`, EV charger control, excess-solar and peak-demand config, device status streams
+- Legacy endpoints: `/customers`, `/customers/devices`, `/customers/devices/status` (legacy camelCase shape), `/AppAPI` (device-list usages, chart usage, current-month peak demand), outlet/charger control — still present for backward compatibility, but new work should target the V1 endpoints
 - Simulator-only helper endpoints (not part of the real API) for manipulating mock state, e.g. setting a channel's usage:
 
   ```
