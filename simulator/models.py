@@ -266,3 +266,9 @@ class ExcessGenerationConfigRequest(SimulatorBase):
     solar_window: Optional[dict[str, Any]] = None
     sunrise: Optional[str] = None
     sunset: Optional[str] = None
+
+
+class DeviceSettingsRequest(SimulatorBase):
+    device_id: str
+    device_type: str
+    outlet_on: Optional[bool] = None
