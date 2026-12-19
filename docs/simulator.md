@@ -113,6 +113,8 @@ print("now:", updated.outlet_on)
 
 `get_devices_status()` returns `OutletDevice` and `ChargerDevice` objects without device names; join on `device_gid`/`device_id` with the results of `get_devices_v1()` if you need friendly names.
 
+One intentional fidelity difference: the live API's write responses are eventually consistent, so a plug or EVSE change can take a second or two to show up in a follow-up read. The simulator applies state changes immediately, so simulator tests can re-read without waiting. Code that scripts live write/read cycles should still allow for that lag.
+
 ### Manipulating mock state
 
 The simulator-only endpoint `PUT /simulator/device/{deviceGid}/channel/{channelNum}/usage` lets you inject usage values so you can test how your code reacts to specific readings:
@@ -128,8 +130,8 @@ requests.put(
 
 ## What it covers
 
-- V1 endpoints (the priority): `/v1/customers/devices`, `/v1/customers/sites`, `/v1/customers/devices/usages`, `/v1/customers/devices/usage-timeseries`, `/v1/customers/devices/status`, EV charger control, device status streams
-- Legacy endpoints: `/customers`, `/customers/devices`, `/AppAPI`, outlet/charger control — still present for backward compatibility, but new work should target the V1 endpoints
+- V1 endpoints (the priority): `/v1/customers/devices`, `/v1/customers/sites`, `/v1/customers/devices/usages`, `/v1/customers/devices/usage-timeseries`, `/v1/customers/devices/status`, EV charger control, excess-solar and peak-demand config, device status streams
+- Legacy endpoints: `/customers`, `/customers/devices`, `/AppAPI` (device-list usages, chart usage, current-month peak demand), outlet/charger control — still present for backward compatibility, but new work should target the V1 endpoints
 - Simulator-only helper endpoints (not part of the real API) for manipulating mock state, e.g. setting a channel's usage:
 
   ```
