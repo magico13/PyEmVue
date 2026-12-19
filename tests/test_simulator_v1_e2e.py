@@ -8,8 +8,8 @@ import pytest
 import requests
 from fastapi.testclient import TestClient
 
-from pyemvue.enums import Unit
-from pyemvue.device import ChargerDevice, OutletDevice, VueDevice
+from pyemvue.enums import Scale, Unit
+from pyemvue.device import ChargerDevice, OutletDevice, VueDevice, VueDeviceChannel
 from pyemvue.pyemvue import PyEmVue
 from simulator.main import app, state as simulator_state
 
@@ -233,7 +233,7 @@ def test_simulator_v1_devices_status_dual_schema_and_bearer_auth(
         "/v1/customers/devices/status", headers={"Authorization": "InvalidTokenFormat"}
     )
     assert bad_resp.status_code == 401
-    assert "Invalid Bearer token" in bad_resp.json()["message"]
+    assert "Invalid Bearer token" in bad_resp.json()["error_message"]
 
 
 def test_simulator_v1_evse_control_26_metrics(simulated_vue: PyEmVue) -> None:
@@ -399,7 +399,9 @@ def test_simulator_v1_set_outlet_state_online_toggle(
     acknowledged, outlets = simulated_vue.set_outlet_state(
         "B0000C89109103c1001", enabled=False
     )
-    assert acknowledged is True
+    # The live API returns command_acknowledged: null on success; the library
+    # coerces that to False, so the simulator must not claim explicit True
+    assert acknowledged is False
     outlets_by_id = {o.device_id: o for o in outlets}
     assert outlets_by_id["B0000C89109103c1001"].outlet_on is False
     assert outlets_by_id["B0000C89109103c1001"].connected is True
@@ -411,7 +413,7 @@ def test_simulator_v1_set_outlet_state_online_toggle(
     acknowledged_on, outlets_on = simulated_vue.set_outlet_state(
         "B0000C89109103c1001", enabled=True
     )
-    assert acknowledged_on is True
+    assert acknowledged_on is False
     assert {o.device_id: o for o in outlets_on}["B0000C89109103c1001"].outlet_on is True
 
 
@@ -462,3 +464,156 @@ def test_simulator_v1_device_settings_validation_errors() -> None:
         },
     )
     assert non_outlet_resp.status_code == 400
+
+
+def test_simulator_v1_peak_demand_config_routes(
+    simulated_vue: PyEmVue,
+) -> None:
+    """Validate peak demand monitor list and per-monitor config GET/POST round trip."""
+    client = TestClient(app)
+
+    # Customer-level monitor list reflects the VUE monitor's stored config
+    monitors = simulated_vue.get_peak_demand_monitors()
+    assert monitors is not None
+    vue_serial = simulator_state.get_device_by_gid(1000).manufacturerDeviceId
+    assert monitors["peak_demands"] == [
+        {
+            "device_id": vue_serial,
+            "enabled": False,
+            "demand_goal_kwatts": 9.0,
+        }
+    ]
+
+    # Unknown monitor falls back to a disabled default config. The live
+    # per-monitor config payload carries no "enabled" key; enablement is
+    # reported through the customer-level list.
+    cfg_resp = client.get(
+        "/customers/energy-monitor/peak-demand",
+        params={"device_id": "UNKNOWN_MONITOR"},
+    )
+    assert cfg_resp.status_code == 200
+    assert cfg_resp.json() == {
+        "device_id": "UNKNOWN_MONITOR",
+        "demand_goal_kwatts": None,
+        "loads": [],
+    }
+
+    # POST updates the config and it reads back through both routes
+    ok = simulated_vue.set_peak_demand_config(
+        device_id="UNKNOWN_MONITOR",
+        enabled=True,
+        demand_goal_kwatts=11.25,
+        loads=[{"load_gid": 1005, "enabled": True}],
+    )
+    assert ok is True
+
+    cfg = simulated_vue.get_peak_demand_config("UNKNOWN_MONITOR")
+    assert cfg is not None
+    assert cfg.device_id == "UNKNOWN_MONITOR"
+    # The config payload has no "enabled" key, so the parser keeps its default
+    assert cfg.enabled is False
+    assert cfg.demand_goal_kwatts == pytest.approx(11.25)
+    assert len(cfg.loads) == 1
+    assert cfg.loads[0].load_gid == 1005
+    assert cfg.loads[0].enabled is True
+
+
+def test_simulator_v1_app_api_method_dispatch(simulated_vue: PyEmVue) -> None:
+    """Validate /AppAPI dispatches on apiMethod for peak demand and chart usage."""
+    # getCurrentMonthPeakDemand returns the nested peakDemand payload
+    peak = simulated_vue.get_current_month_peak_demand(1000)
+    assert peak is not None
+    assert peak.device_gid == 1000
+    assert peak.peak_demand_kw == pytest.approx(3.25)
+    assert peak.peak_timestamp is not None
+
+    # getChartUsage returns one sample per scale interval for the channel.
+    # The monitor's mains channel is seeded at 85A * 240V at module load.
+    end = datetime.datetime(2026, 1, 1, 0, 1, tzinfo=datetime.timezone.utc)
+    start = end - datetime.timedelta(minutes=1)
+    usage, instant = simulated_vue.get_chart_usage(
+        VueDeviceChannel(gid=1000, channelNum="1,2,3"),
+        start=start,
+        end=end,
+        scale=Scale.SECOND.value,
+        unit=Unit.KWH.value,
+    )
+    # 60 seconds at SECOND scale yields 61 samples; mains draws 85A * 240V
+    assert len(usage) == 61
+    assert instant == start
+    expected_per_second = (85 * 240 / 60000) / 60
+    assert usage[0] == pytest.approx(expected_per_second)
+
+    # Default dispatch still serves device list usages
+    usages = simulated_vue.get_device_list_usage(
+        "1000", instant=start, scale=Scale.MINUTE.value
+    )
+    assert 1000 in usages
+
+
+def test_simulator_v1_status_and_device_list_fidelity_fields(
+    simulated_vue: PyEmVue,
+) -> None:
+    """Validate status and device list carry the fields the live API returns."""
+    client = TestClient(app)
+
+    status = client.get("/customers/devices/status").json()
+    assert status["monitors"] == [
+        {
+            "device_id": "A2112A04B4AC67B2B548201",
+            "deviceId": "A2112A04B4AC67B2B548201",
+            "device_gid": 1000,
+            "deviceGid": 1000,
+            "connected": True,
+            "offline_since": None,
+            "offlineSince": None,
+        }
+    ]
+    evse = status["evses"][0]
+    assert evse["temperature_derated"] is False
+    assert evse["active_energy_managements"] == []
+    assert evse["overridden_energy_managements"] == []
+    assert evse["next_scheduled_event"] is None
+    assert evse["override"] is None
+    outlet = status["outlets"][0]
+    assert outlet["active_energy_managements"] == []
+    assert outlet["override"] is None
+    assert status["thermostats"] == []
+    assert status["appliances"] == []
+    assert status["vehicles"] == []
+
+    # The V1 device list carries device_type; the legacy /customers/devices
+    # route returns the older model shape without it
+    devices = client.get("/v1/customers/devices").json()["devices"]
+    by_type = {d["device_type"]: d for d in devices}
+    plug = by_type["OUTLET"]
+    assert plug["disabled_since"] is None
+    assert plug["generation_only"] is False
+    monitor = by_type["MONITOR"]
+    assert monitor["combined_vue"] == "NONE"
+    assert monitor["primary_vue_device_id"] is None
+    assert monitor["utility_rate_gid"] is None
+    assert monitor["utility_rate_mods"] is None
+    assert monitor["buyback_rate_cents_per_kwh"] is None
+    assert monitor["net_metering"] is None
+    evse_item = by_type["EV_CHARGER"]
+    assert evse_item["evse_model"] == "Classic"
+    assert evse_item["evse_branding"] == "EMPORIA"
+    assert evse_item["evse_power_source"] == "NEMA"
+    assert evse_item["evse_color"] == "WHITE"
+    assert evse_item["evse_gun_type"] == "J1772"
+    assert evse_item["power_smart_upgraded"] is False
+    assert evse_item["invite2charge_code"] is None
+    assert evse_item["power_smart_monitor_device_id"] is None
+
+    # Library-level parsing picks up the EVSE and plug V1 fields
+    devices_v1 = simulated_vue.get_devices_v1()
+    evse_dev = next(d for d in devices_v1 if d.device_type == "EV_CHARGER")
+    assert evse_dev.ev_charger is not None
+    assert evse_dev.ev_charger.evse_model == "Classic"
+    assert evse_dev.ev_charger.evse_gun_type == "J1772"
+    assert evse_dev.ev_charger.breaker_pin == "0000"
+    plug_dev = next(d for d in devices_v1 if d.device_type == "OUTLET")
+    assert plug_dev.outlet is not None
+    assert plug_dev.outlet.generation_only is False
+    assert plug_dev.outlet.disabled_since is None

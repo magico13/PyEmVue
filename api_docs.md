@@ -24,6 +24,20 @@ Authorization uses the same Cognito id token as the legacy api, but is sent as a
 
 Naming differs from the legacy api: fields are `snake_case`, hardware is identified by a string `device_id` (the serial) in addition to the integer `device_gid`, and enum values are upper case. Example values below are placeholders.
 
+## Error responses
+
+Error responses use an envelope rather than a message field:
+
+```json
+{
+    "error_code": "OTHER",
+    "error_message": "Device B0000B0204XXXXXXXXXX is not connected",
+    "user_message": null
+}
+```
+
+`error_code` is `OTHER` for the client errors observed so far (bad command targets, malformed authorization); `user_message` is `null` unless Emporia provides a customer-facing message.
+
 ## Units and scales
 
 `/v1/customers/devices/usages` and `/v1/customers/devices/usage-timeseries` take upper-case names, unlike `/AppAPI`:
@@ -417,7 +431,12 @@ PUT `/customers/devices/settings`
 }
 ```
 
-This is the endpoint the Emporia web app uses. Unlike the legacy `PUT /devices/outlet`, the API rejects commands for plugs that are not connected (`400` with `"Device ... is not connected"`). The response is a full status snapshot (same shape as `GET /customers/devices/status`), so the new plug state comes back directly.
+This is the endpoint the Emporia web app uses. Unlike the legacy `PUT /devices/outlet`, the API rejects commands for plugs that are not connected (`400` with an error envelope, see below). The response is a full status snapshot (same shape as `GET /customers/devices/status`), so the new plug state comes back directly.
+
+Two caveats observed against the live API:
+
+* `command_acknowledged` is `null` in the snapshot even for successful commands; it is not an error indicator.
+* The snapshot is eventually consistent and can briefly lag the command. When scripting a change followed by a read, allow at least a second before re-reading state (EVSE control has a similar propagation delay).
 
 The endpoint is polymorphic: `device_type` also accepts `EV_CHARGER` (with `charger_on` and optional `charging_rate`), `BATTERY`, and `THERMOSTAT` payloads.
 

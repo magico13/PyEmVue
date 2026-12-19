@@ -272,3 +272,10 @@ class DeviceSettingsRequest(SimulatorBase):
     device_id: str
     device_type: str
     outlet_on: Optional[bool] = None
+
+
+class PeakDemandConfigRequest(SimulatorBase):
+    device_id: str
+    enabled: bool
+    demand_goal_kwatts: Optional[float] = None
+    loads: Optional[list[dict[str, Any]]] = None

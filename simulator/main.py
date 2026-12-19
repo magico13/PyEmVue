@@ -12,10 +12,10 @@ from simulator.models import (
     CreateVueRequest,
     CustomerDevicesResponse,
     DeviceSettingsRequest,
-    DeviceUsageResponse,
     EvseControlCommandRequest,
     EvseSettingsRequest,
     ExcessGenerationConfigRequest,
+    PeakDemandConfigRequest,
     SimulatorCharger,
     SimulatorChargerRequest,
     SimulatorCustomer,
@@ -75,9 +75,15 @@ class NotAuthorizedException(CustomException):
 
 @app.exception_handler(CustomException)
 async def unicorn_exception_handler(request: Request, exc: CustomException):
+    # The live API reports errors as an {error_code, error_message, user_message}
+    # envelope; "OTHER" is the error_code Emporia uses for client errors
     return JSONResponse(
         status_code=exc.status_code,
-        content={"message": exc.message},
+        content={
+            "error_code": "OTHER",
+            "error_message": exc.message,
+            "user_message": None,
+        },
     )
 
 
@@ -144,11 +150,23 @@ def put_devices_evcharger(charger: SimulatorChargerRequest) -> SimulatorCharger:
 
 @app.get("/AppAPI")
 def get_app_api(
+    apiMethod: Optional[str] = None,
+    deviceGid: Optional[int] = None,
     deviceGids: Optional[str] = None,
+    channel: Optional[str] = None,
+    start: Optional[datetime.datetime] = None,
+    end: Optional[datetime.datetime] = None,
     instant: Optional[datetime.datetime] = None,
     scale: str = "1MIN",
     energyUnit: str = "KilowattHours",
-) -> DeviceUsageResponse:
+) -> Any:
+    method = (apiMethod or "").strip()
+    if method == "getCurrentMonthPeakDemand":
+        return state.get_current_month_peak_demand(deviceGid)
+    if method == "getChartUsage":
+        return state.get_chart_usage(
+            deviceGid, channel, start, end, scale, energyUnit
+        )
     return state.get_devices_usage(
         deviceGids, instant or datetime.datetime.now(datetime.timezone.utc), scale, energyUnit
     )
@@ -295,6 +313,32 @@ def post_energy_monitor_excess_generation(
         solar_window=payload.solar_window,
         sunrise=payload.sunrise,
         sunset=payload.sunset,
+    )
+    return {"success": success}
+
+
+@app.get("/v1/customers/peak-demand")
+@app.get("/customers/peak-demand")
+def get_customers_peak_demand() -> dict[str, Any]:
+    return state.get_peak_demand_monitors()
+
+
+@app.get("/v1/customers/energy-monitor/peak-demand")
+@app.get("/customers/energy-monitor/peak-demand")
+def get_energy_monitor_peak_demand(device_id: str) -> dict[str, Any]:
+    return state.get_peak_demand_config(device_id)
+
+
+@app.post("/v1/customers/energy-monitor/peak-demand")
+@app.post("/customers/energy-monitor/peak-demand")
+def post_energy_monitor_peak_demand(
+    payload: PeakDemandConfigRequest,
+) -> dict[str, Any]:
+    success = state.set_peak_demand_config(
+        device_id=payload.device_id,
+        enabled=payload.enabled,
+        demand_goal_kwatts=payload.demand_goal_kwatts,
+        loads=payload.loads,
     )
     return {"success": success}
 
