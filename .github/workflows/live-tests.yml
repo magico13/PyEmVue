@@ -10,12 +10,19 @@ on:
   push:
     branches:
       - master
-    # Only run on code changes: doc-only pushes (markdown, etc.) should not
-    # hit the live API. Manual workflow_dispatch runs always run regardless
-    # of what changed; the release gate lives in publish-to-pypi.yml and
-    # runs unconditionally on tag pushes.
+    # Only run when a change could affect the live tests: library code, the
+    # live tests themselves, and install/collection config. Everything else
+    # (docs, fixtures, simulator, other tests) skips the live API. Manual
+    # workflow_dispatch runs always run regardless of what changed; the
+    # release gate lives in publish-to-pypi.yml and runs unconditionally on
+    # tag pushes.
     paths:
-      - "**.py"
+      - "pyemvue/**.py"
+      - "tests/test_live_api.py"
+      - "tests/conftest.py"
+      - "pyproject.toml"
+      - "requirements.txt"
+      - ".github/workflows/live-tests.yml"
 
 permissions:
   contents: read
