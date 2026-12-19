@@ -17,11 +17,13 @@ update docs, and add tests.
 - **Branch:** `feat/simulator-live-fidelity` (branched from master `4fe6283`)
 - **State:** shape-fidelity work **complete** (uncommitted — the maintainer
   reviews and pushes himself). Live-vs-simulator divergences reduced from
-  **410 → 76**, and every remaining line is DATA (account-dependent
-  null-vs-value types), VEHICLE (no simulator vehicle), or UNVERIFIABLE (live
-  returned empty data). See `TRIAGE-simulator-shape-divergences.md` for the
-  per-row resolution record.
-- **Tests:** `175 passed, 5 skipped`. **Ruff check clean** (`ruff format`
+  **410 → 76 → 53 → 31**. Every remaining line is VEHICLE (no simulator
+  vehicle; SmartCar deprecated), DEFERRED (nested-Vue topology the simulator
+  doesn't model), INTENTIONAL STATE (active EVSE session / configured solar
+  window the simulator seeds), or a SAMPLING ARTIFACT. See
+  `TRIAGE-simulator-shape-divergences.md` for the per-row resolution record and
+  the "Realistic-data fidelity wave (v11 → v12)" section.
+- **Tests:** `176 passed, 5 skipped`. **Ruff check clean** (`ruff format`
   diffs are pre-existing at baseline — deliberately not reformatted).
 - **PR #131** (open, `lucienve`, docs-only on `readme.md`) was fetched and
   its diff applied onto this working tree — it applies cleanly on top of the
@@ -84,6 +86,25 @@ Wave 2 (shape-fidelity, per triage; V1 endpoints first, legacy second):
 - Library flat-EVSE fallback covered by parse tests (nested `evCharger` still
   wins when present).
 
+Wave 3 (realistic-data fidelity, v11 → v12; 53 → 31 divergences):
+
+- Read-only value probes (`/tmp/probe_values*.py`) captured live ground truth;
+  the simulator's *values* (not just shapes) were aligned to it:
+  `peakDemandDollarPerKw: null`; `locationInformation` populated on monitors /
+  most plugs / EVSEs and `null` on the offline plug (with `primaryVehicle`
+  keys omitted on non-EVSEs); `combinedVue: "None"` on monitors; net metering
+  (`NET_METERING` + `buyback_rate_cents_per_kwh: 4.2`) on devices/sites and
+  `primary_vehicle_brand: "TESLA"` on EVSEs; sites carry `timezone` only.
+- One offline plug (1003) and the unavailable monitor (1006) exercise the
+  offline branch: `offlineSince`/`offline_since` rendered as **prose** in the
+  legacy `devicesConnected` and V1 `devices_connected` list, **ISO 8601** in
+  the V1 `outlets`/`evses`/`monitors` lists (`_format_prose_time` + a
+  `field_serializer`).
+- Nested channel `sub_type` (`Smart Outlet` / `EV Charger`); usages
+  `raw_usage: null` on nested channels and monitor Mains/TotalUsage/Balance,
+  offline device `usage: null` + `percentage: 0.0`; timeseries `attribute`
+  `null` for normal points and `"MISSING"` for no-data points.
+
 ## Left to do (in priority order)
 
 1. ~~**Rigorous live-vs-simulator shape comparison.**~~ **DONE** — see
@@ -105,10 +126,10 @@ Wave 2 (shape-fidelity, per triage; V1 endpoints first, legacy second):
    A scratch checker lived at `/tmp/compare_shapes.py` (machine-local; recreate
    if gone). Re-run against live with `keys.json` present.
 2. ~~**Fix any divergences** the rigorous comparison surfaces.~~ **DONE** —
-   all FIX rows resolved (comparator v10: 76 lines, all
-   DATA/VEHICLE/UNVERIFIABLE). Remaining DATA-class items are account-state
-   differences (e.g. live's null `offline_since`, `next_event`, controller
-   fields) and are intentionally not forced.
+   all FIX rows resolved (comparator v10: 76 lines) and the realistic-data
+   fidelity wave applied (v12: 31 lines). Remaining lines are VEHICLE,
+   DEFERRED (nested-Vue topology), INTENTIONAL STATE (active EVSE session /
+   configured solar window), or a SAMPLING ARTIFACT — none are simulator bugs.
 3. **Clean up** the `/tmp` probe scripts (`capture_schemas.py`, `probe2–6.py`,
    `dbg.py`, `verify_routes.py`, `compare_shapes.py`) — they are machine-local
    scratch and should not be committed.
@@ -173,7 +194,7 @@ Wave 2 (shape-fidelity, per triage; V1 endpoints first, legacy second):
   testing. `vue.login(token_storage_file="keys.json")` refreshes them; a raw
   `requests` call with a stored `access_token` 401s once expired.
 - Recreate the venv: `python -m venv /tmp/pev-venv && /tmp/pev-venv/bin/pip install -e . pytest ruff fastapi uvicorn httpx` (adjust to `pyproject.toml` extras).
-- Tests: `/tmp/pev-venv/bin/python -m pytest tests/ -q -p no:warnings` → expect `175 passed, 5 skipped`.
+- Tests: `/tmp/pev-venv/bin/python -m pytest tests/ -q -p no:warnings` → expect `176 passed, 5 skipped`.
 - Lint: `/tmp/pev-venv/bin/python -m ruff check simulator/ tests/ pyemvue/`.
 - Live tests (optional, credential-gated): see `docs/live-tests.md` and
   `tests/test_live_api.py` (`PYEMVUE_LIVE_TESTS=1` + token env vars).

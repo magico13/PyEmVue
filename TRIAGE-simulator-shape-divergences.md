@@ -5,14 +5,35 @@
 > (`/tmp/compare_shapes.py`, machine-local scratch — recreate from the plan if
 > gone). Full raw report: `/tmp/shapes_report.txt` (machine-local).
 
-## Status (final comparator run v10)
+## Status (comparator runs v10 → v12)
 
-**All FIX rows resolved.** Divergence count progression: 410 → 234 → 231 →
-146 → 130 → 81 → 78 → **76**. Every remaining line is DATA (account-dependent
-null-vs-value type diffs), VEHICLE (only VEHICLE entries carry `make`/`vendor`/
-`year`; simulator has no vehicle), or UNVERIFIABLE (live `sites: []`, live
-`solar_window: null` on this account). Final report:
-`/tmp/shapes_report_v10.txt`. 175 tests pass, ruff clean.
+**All FIX rows resolved; realistic-data fidelity wave applied.** Divergence
+count progression: 410 → 234 → 231 → 146 → 130 → 81 → 78 → 76 → 53 (v11) →
+**31 (v12)**. Reports: `/tmp/shapes_report_v10.txt`, `_v11.txt`, `_v12.txt`
+(machine-local). 176 tests pass, ruff clean.
+
+The v11 → v12 drop (53 → 31) came from the **realistic-data fidelity wave**
+that aligned simulator *values* (not just key/type shapes) with what live
+actually returns on this account. See "Realistic-data fidelity wave (v11 →
+v12)" below. Every remaining v12 line is one of:
+
+- **VEHICLE** — only VEHICLE entries carry `make`/`vendor`/`year`; the
+  simulator has no vehicle (SmartCar deprecated; see Vehicle section).
+- **DEFERRED (nested-Vue topology)** — the live account nests a second Vue
+  monitor under the root monitor's channels, so live nested channels carry
+  `parent_channel_id` and a null `sub_type` for that nested monitor. The
+  simulator has no nested-Vue device, so its nested channels are always plugs /
+  the EVSE (which carry `sub_type` and a null `parent_channel_id`). Adding a
+  nested Vue is a larger topology change, deferred.
+- **INTENTIONAL STATE** — `evse/control` and `energy-monitor/excess-generation`
+  (`solar_window`). The simulator deliberately seeds an *active* EV charging
+  session and a *configured* solar window so those payloads are exercised; the
+  live account is idle/unconfigured on both right now. These are documented
+  intentional extras, not bugs.
+- **SAMPLING ARTIFACT** — `usages[].usage` null-vs-float: live's offline plug
+  (gid 180318) *does* return `usage: null` when queried directly (verified),
+  but the comparator's live sample happened to exclude it. The simulator's
+  offline plug correctly returns `usage: null`.
 
 Per-row resolution is recorded in the table's **Resolution** column below.
 
@@ -63,6 +84,53 @@ monitor counts. **410 raw divergence lines** triaged below.
 | 21 | `GET /v1/devices/evses` | top-level missing `error` key; `success[]` entries differ a lot: live has `billing_cycle_start_day`, `breaker_pin`, `connected_changed_time`, `device_description`, `energy_management_active`, `energy_managements_active`, `energy_managements_configured`, `evse_branding/color/gun_type/model/power_source/product`, `excess_solar_configured`, `firmware`, `latitude`, `longitude`, `parent_channel_num`, `parent_device_id`, `partner_schedule_status`, `peak_demand_configured`, `power_smart_configuration`, `power_smart_upgraded`, `time_zone`, `vehicle_charging`, `vehicle_connected`; simulator has `charging_rate`, `max_charging_rate` instead | FIX | Rebuild the simulator's evses payload to live's key set (it already has most of these values elsewhere in state). Keep `{"success": [...], "error": []}` envelope. | FIXED — evses payload rebuilt to live's key set with `error` envelope; `parent_channel_num` normalized to int. |
 | 22 | `GET /v1/devices/outlets` | `success[]` missing `billing_cycle_start_day`; `parent_channel_num` int-vs-str | FIX | Add `billing_cycle_start_day`; normalize `parent_channel_num` to int when set. | FIXED — `billing_cycle_start_day` added; `parent_channel_num` int via shared helper. |
 | 23 | `GET /v1/customers/peak-demand`, `GET /v1/customers/energy-monitor/peak-demand` | **no divergences** | — | Already faithful. | NO CHANGE — already faithful. |
+
+## Realistic-data fidelity wave (v11 → v12)
+
+After the structural triage (v10) the comparator still flagged ~53 lines that
+were *value/type* mismatches — the simulator returned the right keys but
+unrealistic values or null-vs-value type sets. A set of read-only value probes
+(`/tmp/probe_values.py`, `_2.py`, `_3.py`; GET-only guarded) captured live
+ground truth, and the simulator was aligned to it. Changes:
+
+- **`peakDemandDollarPerKw`** — live reports `null` on every device; model
+  field became `Optional[float] = None` and the seed emits `None`.
+- **`locationInformation`** — live carries the dict on monitors, most plugs,
+  and EVSEs, but reports `null` on a few plugs and on offline devices. The
+  default seed is now populated (no vehicle keys); `add_outlet` emits `null`
+  for the offline plug; EVSEs keep `primaryVehicle`/`primaryVehicleBrand`.
+  `SimulatorLocationInformation` omits unset optional keys so non-EVSE devices
+  don't emit `primaryVehicle: null` (live omits the keys entirely).
+- **`combinedVue`** — live monitors carry the literal string `"None"`
+  (parsed via `bool()` → `True`); `add_vue` now seeds it.
+- **Connectivity / offline devices** — the simulator seeds one offline plug
+  (1003) and reports the second monitor (1006) as unavailable/offline. Live
+  emits `offlineSince` as **prose** (`"since Feb 23, 2025, 6:21 PM"`) in the
+  legacy `devicesConnected` and the V1 `devices_connected` list, but **ISO
+  8601** in the V1 `outlets`/`evses`/`monitors` lists. `_format_prose_time`
+  renders the prose form (rounded to the minute, account zone); a
+  `field_serializer` on `SimulatorDeviceConnected` applies it to the legacy
+  device payload.
+- **Net metering / buyback** — live accounts with net metering report
+  `net_metering: "NET_METERING"` and `buyback_rate_cents_per_kwh: 4.2` on
+  devices and sites; `primary_vehicle_brand: "TESLA"` on EVSE entries. Sites
+  carry `timezone` only (no `time_zone`).
+- **Nested channel `sub_type`** — live nested plug channels carry
+  `sub_type: "Smart Outlet"`, nested EVSE `"EV Charger"`; `_build_channel_device`
+  now emits these (the remaining null-vs-str diff is the deferred nested-Vue
+  case above).
+- **Usages** — live reports `raw_usage: null` on nested device channels and on
+  the monitor's Mains/TotalUsage/Balance channels (only branch CTs ever carry a
+  float raw). An offline device reports `usage: null` with `percentage: 0.0`.
+- **Timeseries `attribute`** — live normal points carry `attribute: null`;
+  points with no data (offline devices) are `attribute: "MISSING"`. The
+  simulator now emits `None` for normal points (was incorrectly `"ACTUAL"`).
+
+Tests updated: the device-hierarchy test no longer asserts connectivity (the
+V1 device list carries none — it lives on the status endpoint); the status
+fidelity test now asserts the offline plug/monitor connectivity in both the ISO
+(outlets/monitors) and prose (`devices_connected`) forms, and the updated
+monitor/net-metering/primary-vehicle values.
 
 ## Work order — COMPLETE
 

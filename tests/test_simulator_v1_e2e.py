@@ -98,6 +98,9 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
     assert evse.parent_channel_num == "1,2,3"
     assert evse.parent_channel_id == "Mains"
 
+    # Connectivity (connected/offline_since) lives on the status endpoint,
+    # not the device list, so it is asserted in the status fidelity test.
+
     # Verify channel pruning capabilities on Vue 1000
     channels_by_id = {ch.channel_id: ch for ch in home.channels}
     assert channels_by_id["Mains"].has_data is True
@@ -164,6 +167,10 @@ def test_simulator_v1_get_sites(simulated_vue: PyEmVue) -> None:
     assert len(site.device_ids) == 7
     assert site.service_address is not None
     assert site.service_address["city"] == "Denver"
+    # Live sites entries carry net metering + buyback rate; only `timezone`
+    # (no time_zone) for the zone key
+    assert site.net_metering == "NET_METERING"
+    assert site.buyback_rate_cents_per_kwh == pytest.approx(4.2)
 
 
 def test_simulator_v1_usages_power_and_split_phase_voltage(
@@ -575,6 +582,8 @@ def test_simulator_v1_status_and_device_list_fidelity_fields(
     client = TestClient(app)
 
     status = client.get("/v1/customers/devices/status").json()
+    # 1006 is seeded as an unavailable (offline) monitor; the V1 monitors
+    # list reports offline_since as ISO 8601 for offline devices
     assert status["monitors"] == [
         {
             "device_id": "A2112A04B4AC67B2B548201",
@@ -585,10 +594,27 @@ def test_simulator_v1_status_and_device_list_fidelity_fields(
         {
             "device_id": simulator_state.get_device_by_gid(1006).manufacturerDeviceId,
             "device_gid": 1006,
-            "connected": True,
-            "offline_since": None,
+            "connected": False,
+            "offline_since": "2026-11-15T09:30:00Z",
         },
     ]
+    # Offline connectivity is reported on the status endpoint: plug3 is
+    # seeded offline (ISO offline_since in the outlets list, prose form in
+    # devices_connected), while online devices report connected=true.
+    outlets_by_gid = {o["device_gid"]: o for o in status["outlets"]}
+    assert outlets_by_gid[1003]["connected"] is False
+    assert outlets_by_gid[1003]["offline_since"] == "2026-12-01T12:00:00Z"
+    assert outlets_by_gid[1001]["connected"] is True
+    assert outlets_by_gid[1001]["offline_since"] is None
+    devices_connected_by_gid = {
+        dc["device_gid"]: dc for dc in status["devices_connected"]
+    }
+    assert devices_connected_by_gid[1003]["connected"] is False
+    assert devices_connected_by_gid[1003]["offline_since"] == (
+        "since Dec 1, 2026, 7:00 AM"
+    )
+    assert devices_connected_by_gid[1006]["connected"] is False
+    assert devices_connected_by_gid[1000]["connected"] is True
     # Live V1 status is snake_case only; no camelCase aliases or legacy keys
     assert "evChargers" not in status
     assert "devicesConnected" not in status
@@ -619,9 +645,11 @@ def test_simulator_v1_status_and_device_list_fidelity_fields(
     assert monitor["primary_vue_device_id"] is None
     assert monitor["utility_rate_gid"] is None
     assert monitor["utility_rate_mods"] is None
-    assert monitor["buyback_rate_cents_per_kwh"] is None
-    assert monitor["net_metering"] is None
+    # Live accounts with net metering + buyback rate report both on devices
+    assert monitor["buyback_rate_cents_per_kwh"] == pytest.approx(4.2)
+    assert monitor["net_metering"] == "NET_METERING"
     evse_item = by_type["EV_CHARGER"]
+    assert evse_item["primary_vehicle_brand"] == "TESLA"
     assert evse_item["evse_model"] == "Classic"
     assert evse_item["evse_branding"] == "EMPORIA"
     assert evse_item["evse_power_source"] == "NEMA"

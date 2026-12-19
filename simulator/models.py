@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime
 from typing import TYPE_CHECKING, Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer, model_serializer
 
 
 def _format_time(time: datetime.datetime) -> str:
@@ -20,6 +20,40 @@ def _format_time(time: datetime.datetime) -> str:
     if "." in iso_formatted:
         return iso_formatted[: iso_formatted.rfind(".")] + "Z"
     return iso_formatted + "Z"
+
+
+# Time zone used to render prose connectivity timestamps ("since ...").
+# Set by SimulatorState so the legacy deviceConnected serializer (which has
+# no per-device zone) matches the account's local wall-clock time.
+PROSE_TIME_ZONE: Optional[str] = None
+
+
+def _format_prose_time(
+    time: datetime.datetime, time_zone: Optional[str] = None
+) -> str:
+    """Format like live connectivity payloads: "since Apr 9, 2026, 9:08 AM".
+
+    Live emits this prose form (no timezone) in the legacy devices/status
+    payloads and the V1 devices_connected list, while the V1 outlets/evses/
+    monitors lists use ISO 8601. Live reports the local wall-clock minute
+    (seconds truncated), so we round to the minute too.
+    """
+    zone = time_zone or PROSE_TIME_ZONE
+    if time.tzinfo and time.tzinfo.utcoffset(time) is not None:
+        if zone:
+            try:
+                from zoneinfo import ZoneInfo
+
+                time = time.astimezone(ZoneInfo(zone))
+            except Exception:  # noqa: BLE001 - fall back to utc
+                time = time.astimezone(datetime.timezone.utc)
+        else:
+            time = time.astimezone(datetime.timezone.utc)
+    else:
+        time = time.replace(tzinfo=None)
+    time = time.replace(second=0, microsecond=0)
+    hour = time.strftime("%I").lstrip("0") or "12"
+    return f"since {time.strftime('%b')} {time.day}, {time.year}, {hour}:{time.minute:02d} {time.strftime('%p')}"
 
 
 class SimulatorBase(BaseModel):
@@ -87,6 +121,14 @@ class SimulatorDeviceConnected(SimulatorBase):
     connected: bool
     offlineSince: Optional[datetime.datetime]
 
+    @field_serializer("offlineSince")
+    def _serialize_offline_since(
+        self, value: Optional[datetime.datetime], _info: Any
+    ) -> Optional[str]:
+        # The legacy deviceConnected payload uses the prose form live emits
+        # ("since Apr 9, 2026, 9:08 AM"), not the ISO form used elsewhere.
+        return _format_prose_time(value) if value is not None else None
+
 
 class SimulatorChannel(SimulatorBase):
     deviceGid: int
@@ -118,6 +160,14 @@ class SimulatorLocationInformation(SimulatorBase):
     primaryVehicle: Optional[str] = None
     primaryVehicleBrand: Optional[str] = None
 
+    @model_serializer
+    def _serialize(self) -> dict[str, Any]:
+        # Live omits the primaryVehicle keys entirely on non-EVSE devices
+        # rather than emitting nulls, so drop any unset optional keys.
+        # (Dump __dict__ directly; model_dump() would recurse here.)
+        data = dict(self.__dict__)
+        return {k: v for k, v in data.items() if v is not None}
+
 
 class SimulatorLocationProperties(SimulatorBase):
     timeZone: str
@@ -128,7 +178,8 @@ class SimulatorLocationProperties(SimulatorBase):
     deviceGid: int
     billingCycleStartDay: int
     usageCentPerKwHour: float
-    peakDemandDollarPerKw: float
+    # Live reports null for every device on this account
+    peakDemandDollarPerKw: Optional[float] = None
     locationInformation: Optional[SimulatorLocationInformation] = None
     # Live locationProperties carries utilityRateMods (null here); zipCode
     # belongs to the separate device-properties endpoint, not this payload

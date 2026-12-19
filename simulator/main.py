@@ -34,7 +34,7 @@ state.add_vue(1000, "Home", channelCount=8)
 state.add_vue(1006, "Garage", channelCount=0, unavailable=True)
 state.add_outlet(1001, "plug1", True, parentDeviceGid=1000, parentChannelNum="1")
 state.add_outlet(1002, "plug2", False, parentDeviceGid=1000, parentChannelNum="1")
-state.add_outlet(1003, "plug3", True, parentDeviceGid=1000, parentChannelNum="4")
+state.add_outlet(1003, "plug3", True, parentDeviceGid=1000, parentChannelNum="4", offline=True)
 state.add_outlet(1004, "plug4", False, parentDeviceGid=1000, parentChannelNum="1,2,3")
 state.add_charger(
     1005, "EV", True, breakerSize=50, parentDeviceGid=1000, parentChannelNum="1,2,3"
