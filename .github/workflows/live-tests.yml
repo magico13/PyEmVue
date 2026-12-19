@@ -10,6 +10,12 @@ on:
   push:
     branches:
       - master
+    # Only run on code changes: doc-only pushes (markdown, etc.) should not
+    # hit the live API. Manual workflow_dispatch runs always run regardless
+    # of what changed; the release gate lives in publish-to-pypi.yml and
+    # runs unconditionally on tag pushes.
+    paths:
+      - "**.py"
 
 permissions:
   contents: read

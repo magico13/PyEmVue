@@ -26,7 +26,7 @@ Tests skip automatically when the variables are absent, so the normal test suite
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `live-tests.yml` | manual (`workflow_dispatch`) and pushes to `master` | Ongoing verification after changes merge |
+| `live-tests.yml` | manual (`workflow_dispatch`, always runs) and pushes to `master` that change any `*.py` file | Ongoing verification after code changes merge; doc-only pushes skip the live API |
 | `publish-to-pypi.yml` | tag pushes (release gate) | A release cannot publish if the library fails against the live API |
 
 All of these require repository secrets, which only exist on `magico13/PyEmVue` (and any fork that configures its own).
