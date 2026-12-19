@@ -140,7 +140,16 @@ Wave 3 (realistic-data fidelity, v11 → v12; 53 → 31 divergences):
    was discontinued Feb 2024, so the populated `settings` shape is permanently
    unverifiable. Decision: **no vehicle routes in the simulator**; the library
    keeps `get_vehicles`/`get_vehicle_status` for existing SmartCar users only.
-5. **Review the diff and push.** The maintainer pushes himself.
+5. **Add a nested-Vue device (deferred — next fidelity pass).** The live
+   account nests a second Vue monitor under the root monitor's Mains channel
+   (monitor-in-monitor); the simulator has no nested Vue, which is the source
+   of the two remaining `/v1/customers/devices/channels` divergences
+   (`nested_devices[].channels[].sub_type` / `...parent_channel_id`). Seed a
+   Vue parented under the root's Mains channel with its own `Mains*` channels
+   (`sub_type: null`, `parent_channel_id: "Mains"`) and nest the EVSE/plugs
+   under it. Full topology details and rationale in
+   `TRIAGE-simulator-shape-divergences.md` → "To-add next time".
+6. **Review the diff and push.** The maintainer pushes himself.
 
 ## Verified live-API facts (read-only, earlier this session)
 

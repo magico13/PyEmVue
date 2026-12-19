@@ -37,6 +37,37 @@ v12)" below. Every remaining v12 line is one of:
 
 Per-row resolution is recorded in the table's **Resolution** column below.
 
+## To-add next time (deferred, tracked here so it survives in the PR)
+
+### Nested-Vue topology (monitor nested under a monitor's channel)
+
+The live comparison account has a **second Vue monitor nested under the root
+monitor's Mains channel** — a monitor-in-monitor topology the simulator does
+not model. Concretely (live gids, for reference only):
+
+- Root monitor: `VUE002` gid `86116` (no parent).
+- Nested monitor: `VUE001` gid `7466`, `parent_device_id` = the root monitor,
+  `parent_channel_id` = `"Mains"`.
+- The nested monitor in turn parents the EVSE (`VVDN01` 62626, `Mains`) and
+  several plugs (`SSO001`), all under the root's `Branch_*` channels.
+
+Because the simulator's only monitor is the root, every nested device it
+reports is a plug or the EVSE — so its nested channels always carry a
+`sub_type` (`"Smart Outlet"`/`"EV Charger"`) and a null `parent_channel_id`.
+Live's nested *monitor* channel carries `sub_type: null` and
+`parent_channel_id: "Mains"`. That mismatch is the two
+`GET /v1/customers/devices/channels` lines still open in v12
+(`nested_devices[].channels[].sub_type` and `...parent_channel_id`).
+
+**To add:** seed a second Vue device parented under the root monitor's Mains
+channel (`parentDeviceGid` = root gid, `parentChannelNum` = `"1,2,3"`), give
+it its own `Mains`/`Mains_A`/`Mains_B` channels with `parent_channel_id`
+pointing at `"Mains"` and `sub_type: null`, and move the EVSE/plug nesting
+under it. This also exercises the library's multi-level `VueDevice` hierarchy
+parsing (`get_devices_v1` tree building) one level deeper than today. Likely
+clears both remaining channels divergences plus any nested-Vue usages/channels
+paths a richer account would expose.
+
 Method: GET-only comparison against live (tokens via `keys.json`, refreshed
 with `vue.login(token_storage_file="keys.json")`), shapes only (types + key
 names, never values), union of keys/types across **all** list elements, real

@@ -121,6 +121,23 @@ The simulator also seeds *realistic values* matched to a live account, not just 
 
 Two intentional extras remain: the simulator seeds an *active* EV charging session (`/v1/customers/evse/control`) and a *configured* solar window (excess-generation), whereas a given live account may be idle/unconfigured on both. Remaining differences from any single live account are account-data dependent (fields that are null there but populated elsewhere, e.g. `next_event`, site data) or stem from the simulator not modeling a nested second Vue monitor under the root monitor's channels.
 
+### Known limitations & future work
+
+- **Nested Vue monitor (to add).** The live comparison account nests a second
+  Vue monitor under the root monitor's Mains channel (a monitor-in-monitor
+  topology). The simulator has no nested Vue, so its nested channels are always
+  plugs / the EVSE — they carry a `sub_type` (`"Smart Outlet"`/`"EV Charger"`)
+  and a null `parent_channel_id`, whereas live's nested *monitor* channel
+  carries `sub_type: null` and `parent_channel_id: "Mains"`. Seeding a Vue
+  parented under the root's Mains channel (with its own `Mains*` channels and
+  the EVSE/plugs nested under it) would close the remaining
+  `/v1/customers/devices/channels` shape differences and exercise the
+  library's multi-level hierarchy parsing one level deeper.
+- **Vehicle routes are intentionally absent.** Emporia discontinued the
+  SmartCar EV integration in Feb 2024, so the vehicle API surface is
+  legacy-only and is not modeled by the simulator (see the vehicle deprecation
+  note in [api_docs.md](../api_docs.md)).
+
 ### Manipulating mock state
 
 The simulator-only endpoint `PUT /simulator/device/{deviceGid}/channel/{channelNum}/usage` lets you inject usage values so you can test how your code reacts to specific readings:
