@@ -544,11 +544,12 @@ def test_simulator_v1_peak_demand_config_routes(
 
 def test_simulator_v1_app_api_method_dispatch(simulated_vue: PyEmVue) -> None:
     """Validate /AppAPI dispatches on apiMethod for peak demand and chart usage."""
-    # getCurrentMonthPeakDemand returns the nested peakDemand payload
+    # getCurrentMonthPeakDemand returns the nested peakDemand payload. The
+    # value is derived from the monitor's mains usage (85A * 240V = 20.4 kW).
     peak = simulated_vue.get_current_month_peak_demand(1000)
     assert peak is not None
     assert peak.device_gid == 1000
-    assert peak.peak_demand_kw == pytest.approx(3.25)
+    assert peak.peak_demand_kw == pytest.approx(20.4)
     assert peak.peak_timestamp is not None
 
     # getChartUsage returns one sample per scale interval for the channel.

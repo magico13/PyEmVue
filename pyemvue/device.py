@@ -234,11 +234,12 @@ class VueDevice(object):
             con = js["deviceConnected"]
             if "connected" in con:
                 self.connected = con["connected"]
-            try:
-                if "offlineSince" in con and con["offlineSince"]:
-                    self.offline_since = parse(con["offlineSince"])
-            except:
-                self.offline_since = datetime.datetime.min
+            if con.get("offlineSince"):
+                # The legacy devices payload carries the prose form live
+                # emits ("since Feb 23, 2025, 6:21 PM"), not ISO 8601
+                self.offline_since = _parse_offline_since(
+                    con["offlineSince"], self.time_zone or None
+                )
         return self
 
     def populate_location_properties_from_json(self, js: "dict[str, Any]"):
@@ -667,7 +668,7 @@ class OutletDevice(object):
             self.connected = bool(js["connected"])
         offline = js.get("offline_since") or js.get("offlineSince")
         if offline:
-            self.offline_since = parse(offline)
+            self.offline_since = _parse_offline_since(offline)
         changed = js.get("connected_changed_time") or js.get("connectedChangedTime")
         if changed:
             self.connected_changed_time = parse(changed)
@@ -1857,9 +1858,10 @@ def link_v1_devices(
 def _parse_offline_since(
     value: str, time_zone: Optional[str] = None
 ) -> datetime.datetime:
-    """Parse an offline_since value from either status payload shape.
+    """Parse an offline_since value from any live payload shape.
 
-    The outlets list uses ISO 8601; the devices_connected list uses a
+    The outlets list and V1 status use ISO 8601; the legacy status
+    devices_connected list and the /customers/devices payload use a
     human-readable form like "since May 10, 2026, 8:36 PM" with no
     timezone. When the device's time_zone is known, the prose form is
     interpreted in that zone so the result is timezone-aware.

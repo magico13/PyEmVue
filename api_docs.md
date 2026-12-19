@@ -584,9 +584,7 @@ GET `/customers/devices`
                     "locationSqFt": "1200",
                     "numElectricCars": "1",
                     "locationType": "houseMultiLevel",
-                    "numPeople": "2",
-                    "swimmingPool": "false",
-                    "hotTub": "false"
+                    "numPeople": "2"
                 },
                 "latitudeLongitude": null
             },
@@ -659,9 +657,7 @@ GET `/devices/{deviceGid}/locationProperties`
         "locationSqFt": "1200",
         "numElectricCars": "1",
         "locationType": "houseMultiLevel",
-        "numPeople": "2",
-        "swimmingPool": "false",
-        "hotTub": "false"
+        "numPeople": "2"
     },
     "latitudeLongitude": null
 }

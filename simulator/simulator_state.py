@@ -65,6 +65,11 @@ _CHART_RANGE_LIMITS_SECONDS = {
     "YEAR": 316_224_000,
 }
 _CHART_SAMPLE_CAP = 50_000
+# Live EVSE entries report the Classic model; the simulator seeds a single
+# EVSE, so this is a fixed value rather than a per-device attribute.
+_EVSE_MODEL = "Classic"
+# Fallback 15-minute peak demand (kW) for a monitor with no seeded usage.
+_DEFAULT_PEAK_DEMAND_KW = 3.25
 _CHART_SCALE_WORDS = {
     "SECOND": "Seconds",
     "MINUTE": "Minutes",
@@ -381,7 +386,7 @@ class SimulatorState(object):
                 # nested evCharger/ev_charger object (the library falls back
                 # to parsing the flat entry when category == "EVSE")
                 device_item["load_gid"] = charger.loadGid
-                device_item["evse_model"] = "Classic"
+                device_item["evse_model"] = _EVSE_MODEL
                 device_item["evse_branding"] = "EMPORIA"
                 device_item["evse_power_source"] = "NEMA"
                 device_item["evse_color"] = "WHITE"
@@ -937,7 +942,7 @@ class SimulatorState(object):
                 ),
                 "faultText": None,
                 "proControlCode": None,
-                "breakerPIN": getattr(charger, "breakerPIN", "0000"),
+                "breakerPIN": charger.breakerPIN,
                 "chargerOn": charger.chargerOn,
                 "chargingRate": charger.chargingRate,
                 "maxChargingRate": charger.maxChargingRate,
@@ -945,8 +950,10 @@ class SimulatorState(object):
                 "hideChargeRateSliderText": None,
             })
 
-        # Loads mirror the configured loads of every VUE monitor; live
-        # reports one entry per load gid the monitor manages
+        # Seed loads from the account-global excess-generation config,
+        # de-duplicated by load gid. Live instead reports one entry per load
+        # gid each monitor manages; modeling true per-monitor load assignment
+        # is out of scope, so every monitor shares the same seeded loads.
         loads: list[dict[str, Any]] = []
         seen_load_gids: set[int] = set()
         for d in self.devices:
@@ -1227,14 +1234,14 @@ class SimulatorState(object):
                 "energy_managements_configured": [],
                 "energy_managements_active": [],
                 "evse_product": "Emporia EVSE",
-                "evse_model": getattr(c, "evse_model", "Classic"),
+                "evse_model": _EVSE_MODEL,
                 "evse_branding": "EMPORIA",
                 "evse_power_source": "NEMA",
                 "evse_color": "WHITE",
                 "evse_gun_type": "J1772",
                 "power_smart_configuration": None,
                 "power_smart_upgraded": False,
-                "breaker_pin": getattr(c, "breakerPIN", "0000"),
+                "breaker_pin": c.breakerPIN,
                 "partner_schedule_status": "NONE",
                 "vehicle_charging": False,
                 "vehicle_connected": False,
@@ -1536,9 +1543,24 @@ class SimulatorState(object):
     ) -> dict[str, Any]:
         """Return a measured 15-minute peak demand snapshot for a monitor."""
         # Mirror the live shape: {"peakDemand": {"value": ..., "instant": ...}}
+        # Live reports the observed peak per monitor; the simulator holds a
+        # flat per-channel power, so derive the snapshot from the monitor's
+        # mains usage ("1,2,3") to stay consistent with getChartUsage for the
+        # same device. Monitors without seeded usage (including offline ones)
+        # fall back to a fixed value.
+        value = _DEFAULT_PEAK_DEMAND_KW
+        usage_1min = (
+            self.usage_dict_1min.get(f"{device_gid}_1,2,3")
+            if device_gid is not None
+            else None
+        )
+        if usage_1min is not None:
+            # usage_1min is kWh for one minute; with flat power the 15-minute
+            # demand equals the power, so scale to kW
+            value = usage_1min * 60
         return {
             "peakDemand": {
-                "value": 3.25,
+                "value": value,
                 "instant": _format_time(
                     datetime.datetime.now(datetime.timezone.utc)
                 ),
@@ -1875,7 +1897,8 @@ class SimulatorState(object):
         vue.locationProperties.deviceName = name
         vue.locationProperties.displayName = name
         # Live monitors carry locationInformation (no vehicle keys) and the
-        # literal string "None" for combinedVue (parsed via bool() -> True)
+        # literal string "None" for combinedVue, which the library maps to
+        # False via _parse_combined_vue (not a truthy bool).
         vue.locationProperties.locationInformation = (
             self._default_location_information()
         )
