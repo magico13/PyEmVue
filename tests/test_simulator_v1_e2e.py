@@ -111,11 +111,11 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
     active_branches = [
         channels_by_id[f"Branch_{i}"] for i in range(1, 9) if channels_by_id[f"Branch_{i}"].has_data
     ]
-    empty_branches = [
-        channels_by_id[f"Branch_{i}"] for i in range(9, 17) if not channels_by_id[f"Branch_{i}"].has_data
-    ]
     assert len(active_branches) == 8
-    assert len(empty_branches) == 8
+    # Live only exposes branches for CTs configured on the monitor, so a
+    # monitor with 8 CTs has no Branch_9+ padding channels
+    assert "Branch_9" not in channels_by_id
+    assert "Branch_16" not in channels_by_id
 
     # Verify EVSE device representation. Live V1 device entries carry no
     # nested evCharger object and no rate/status fields, so the library
@@ -573,6 +573,112 @@ def test_simulator_v1_app_api_method_dispatch(simulated_vue: PyEmVue) -> None:
         "1000", instant=start, scale=Scale.MINUTE.value
     )
     assert 1000 in usages
+
+
+def test_simulator_chart_scales_limits_and_offline() -> None:
+    """Validate chart scale vocabulary, live-style range limits, and offline nulls."""
+    client = TestClient(app)
+
+    def chart(**params: str):
+        params.setdefault("apiMethod", "getChartUsage")
+        params.setdefault("deviceGid", "1000")
+        params.setdefault("channel", "1,2,3")
+        return client.get("/AppAPI", params=params)
+
+    # Live supports day/week scales with inclusive endpoint counting
+    # (7 days at 1D -> 8 samples)
+    end = datetime.datetime(2026, 1, 8, tzinfo=datetime.timezone.utc)
+    start = end - datetime.timedelta(days=7)
+    resp = chart(start=start.isoformat(), end=end.isoformat(), scale="1D")
+    assert resp.status_code == 200
+    assert len(resp.json()["usageList"]) == 8
+
+    # Month bins follow calendar months, clipped to the requested range
+    start = datetime.datetime(2026, 1, 10, tzinfo=datetime.timezone.utc)
+    end = start + datetime.timedelta(days=30)
+    resp = chart(start=start.isoformat(), end=end.isoformat(), scale="1MON")
+    assert resp.status_code == 200
+    usage_list = resp.json()["usageList"]
+    # Jan 10-31 (22 days) then Feb 1-9 (8 days)
+    assert len(usage_list) == 2
+    assert usage_list[0] / usage_list[1] == pytest.approx(22 / 8)
+
+    # Live rejects ranges past the per-scale limit instead of truncating
+    start = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    end = start + datetime.timedelta(hours=2)
+    assert chart(start=start.isoformat(), end=end.isoformat(), scale="1S").status_code == 400
+
+    # Unknown scales remain a client error, not a 500
+    assert chart(
+        start=start.isoformat(), end=end.isoformat(), scale="10S"
+    ).status_code == 400
+
+    # Offline devices get a full list of null samples (plug3, offline)
+    resp = chart(
+        deviceGid="1003",
+        start=start.isoformat(),
+        end=(start + datetime.timedelta(minutes=2)).isoformat(),
+        scale="1MIN",
+    )
+    assert resp.status_code == 200
+    usage_list = resp.json()["usageList"]
+    assert len(usage_list) == 3
+    assert all(value is None for value in usage_list)
+
+
+def test_simulator_offline_devices_report_null_usages() -> None:
+    """Offline devices report null usage across legacy tree, V1 usages, and channels."""
+    client = TestClient(app)
+
+    # Legacy usage tree: the offline plug reports usage/percentage null
+    resp = client.get("/AppAPI", params={"scale": "1MIN"})
+    assert resp.status_code == 200
+    devices = resp.json()["deviceListUsages"]["devices"]
+    home = next(d for d in devices if d["deviceGid"] == 1000)
+    branch_4 = next(c for c in home["channelUsages"] if c["channelNum"] == "4")
+    plug3 = next(d for d in branch_4["nestedDevices"] if d["deviceGid"] == 1003)
+    assert plug3["channelUsages"][0]["usage"] is None
+    assert plug3["channelUsages"][0]["percentage"] is None
+    branch_1 = next(c for c in home["channelUsages"] if c["channelNum"] == "1")
+    plug1 = next(d for d in branch_1["nestedDevices"] if d["deviceGid"] == 1001)
+    assert plug1["channelUsages"][0]["usage"] is not None
+
+    # V1 usages: an offline monitor reports a single null Mains channel
+    resp = client.get(
+        "/v1/customers/devices/usages", params={"device_gids": "1006"}
+    )
+    assert resp.status_code == 200
+    reading = resp.json()["device_usages"][0]
+    assert len(reading["channel_usages"]) == 1
+    mains = reading["channel_usages"][0]
+    assert mains["channel_id"] == "Mains"
+    assert mains["usage"] is None
+    assert mains["percentage"] == 0.0
+
+    # Devices list: the Garage monitor (0 configured CTs) has no branch channels
+    resp = client.get("/v1/customers/devices")
+    garage = next(
+        d for d in resp.json()["devices"] if d["device_gid"] == 1006
+    )
+    assert not any(
+        ch["channel_id"].startswith("Branch_") for ch in garage["channels"]
+    )
+
+
+def test_simulator_peak_demand_get_does_not_persist_defaults() -> None:
+    """A GET for an unknown device must not insert a config entry."""
+    client = TestClient(app)
+    resp = client.get(
+        "/v1/customers/energy-monitor/peak-demand",
+        params={"device_id": "UNKNOWN_SERIAL_123"},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "device_id": "UNKNOWN_SERIAL_123",
+        "demand_goal_kwatts": None,
+        "loads": [],
+    }
+    assert "UNKNOWN_SERIAL_123" not in simulator_state.peak_demand_configs
 
 
 def test_simulator_v1_status_and_device_list_fidelity_fields(

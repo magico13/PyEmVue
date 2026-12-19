@@ -53,6 +53,74 @@ def _parent_channel_num_to_int(parent: Any, raw: Optional[str]) -> Any:
     return None
 
 
+# Chart range limits measured against the live API, which rejects oversized
+# ranges with a 400 (PT1H6M40S for seconds, PT13H20M for minutes, PT11760H
+# for weeks, PT87840H for years). Scales without an observed live limit fall
+# back to a generous sample cap so pathological queries error instead of
+# silently truncating.
+_CHART_RANGE_LIMITS_SECONDS = {
+    "SECOND": 4_000,
+    "MINUTE": 48_000,
+    "WEEK": 42_336_000,
+    "YEAR": 316_224_000,
+}
+_CHART_SAMPLE_CAP = 50_000
+_CHART_SCALE_WORDS = {
+    "SECOND": "Seconds",
+    "MINUTE": "Minutes",
+    "FIFTEEN_MINUTES": "Fifteen minutes",
+    "HOUR": "Hours",
+    "DAY": "Days",
+    "WEEK": "Weeks",
+    "MONTH": "Months",
+    "YEAR": "Years",
+}
+
+
+def _format_iso8601_duration(seconds: float) -> str:
+    """Format a duration like the live API's range-limit error messages."""
+    hours, remainder = divmod(int(seconds), 3600)
+    minutes, secs = divmod(remainder, 60)
+    text = "PT"
+    if hours:
+        text += f"{hours}H"
+    if minutes:
+        text += f"{minutes}M"
+    if secs or text == "PT":
+        text += f"{secs}S"
+    return text
+
+
+def _calendar_bin_seconds(
+    start: datetime.datetime, end: datetime.datetime, unit: str
+) -> list[float]:
+    """Seconds for each calendar-month/year bin clipped to [start, end].
+
+    Live chart endpoints bin MONTH/YEAR scales on calendar boundaries, with
+    the first and last bins clipped to the requested range.
+    """
+    tz = start.tzinfo
+    if unit == "YEAR":
+        cursor = datetime.datetime(start.year, 1, 1, tzinfo=tz)
+    else:
+        cursor = datetime.datetime(start.year, start.month, 1, tzinfo=tz)
+    bins: list[float] = []
+    while cursor <= end:
+        if unit == "YEAR":
+            next_cursor = datetime.datetime(cursor.year + 1, 1, 1, tzinfo=tz)
+        elif cursor.month == 12:
+            next_cursor = datetime.datetime(cursor.year + 1, 1, 1, tzinfo=tz)
+        else:
+            next_cursor = datetime.datetime(
+                cursor.year, cursor.month + 1, 1, tzinfo=tz
+            )
+        bin_start = max(cursor, start)
+        bin_end = min(next_cursor, end)
+        bins.append(max(0.0, (bin_end - bin_start).total_seconds()))
+        cursor = next_cursor
+    return bins
+
+
 class SimulatorState(object):
     def __init__(self):
         # Render prose connectivity timestamps in the account's local zone so
@@ -156,6 +224,12 @@ class SimulatorState(object):
             devices=self.devices,
         )
 
+    @staticmethod
+    def _vue_branch_count(dev: SimulatorDevice) -> int:
+        # Number of CT branches configured on a Vue monitor (live only
+        # exposes branches for CTs actually installed on the panel)
+        return len(dev.devices[0].channels) if dev.devices else 0
+
     def get_customers_devices_v1(self, include_channels: bool = True) -> dict[str, Any]:
         dev_list = []
         for dev in self.devices:
@@ -246,24 +320,18 @@ class SimulatorState(object):
                         "has_data": False,
                     },
                 ]
-                # Branch CTs derived from configured sub-device channels
+                # Branch CTs derived from configured sub-device channels.
+                # Live only returns branches for the CTs actually configured
+                # on the monitor (no padding to a fixed port count).
                 populated_channels = dev.devices[0].channels if dev.devices else []
-                populated_count = len(populated_channels) if dev.devices else 8
-                total_ports = max(16, populated_count)
-                for i in range(1, populated_count + 1):
-                    sub_ch = populated_channels[i - 1] if i <= len(populated_channels) else None
+                for i in range(1, len(populated_channels) + 1):
+                    sub_ch = populated_channels[i - 1]
                     is_solar = (i == 2)
-                    ch_name = (
-                        sub_ch.name
-                        if sub_ch and sub_ch.name
-                        else ("Solar" if is_solar else f"Channel {i}")
+                    ch_name = sub_ch.name if sub_ch.name else (
+                        "Solar" if is_solar else f"Channel {i}"
                     )
-                    ch_mult = sub_ch.channelMultiplier if sub_ch else 1.0
-                    ch_type_gid = (
-                        sub_ch.channelTypeGid
-                        if sub_ch and sub_ch.channelTypeGid
-                        else (13 if is_solar else 18)
-                    )
+                    ch_mult = sub_ch.channelMultiplier
+                    ch_type_gid = sub_ch.channelTypeGid or (13 if is_solar else 18)
                     channels.append({
                         "name": ch_name,
                         "multiplier": ch_mult,
@@ -272,17 +340,6 @@ class SimulatorState(object):
                         "parent_channel_id": None,
                         "channel_classification": "FIFTY_AMP",
                         "has_data": True,
-                    })
-                # Unpopulated CT ports
-                for i in range(populated_count + 1, total_ports + 1):
-                    channels.append({
-                        "name": None,
-                        "multiplier": 1.0,
-                        "channel_type_gid": None,
-                        "channel_id": f"Branch_{i}",
-                        "parent_channel_id": None,
-                        "channel_classification": "FIFTY_AMP",
-                        "has_data": False,
                     })
 
             device_item = {
@@ -388,7 +445,8 @@ class SimulatorState(object):
                 "sub_type": None,
                 "nested_devices": [],
             })
-            for i in range(1, 9):
+            # Only the CTs configured on the monitor exist as channels
+            for i in range(1, self._vue_branch_count(dev) + 1):
                 is_solar = (i == 2)
                 nested = [
                     self._build_channel_device(child)
@@ -401,14 +459,6 @@ class SimulatorState(object):
                     "parent_channel_id": None,
                     "sub_type": "Solar" if is_solar else None,
                     "nested_devices": nested,
-                })
-            for i in range(9, 17):
-                channels.append({
-                    "display_name": f"Channel {i}",
-                    "channel_id": f"Branch_{i}",
-                    "parent_channel_id": None,
-                    "sub_type": None,
-                    "nested_devices": [],
                 })
         else:
             # Live nested plug/EVSE channels carry a sub_type label
@@ -495,7 +545,20 @@ class SimulatorState(object):
 
             channel_usages = []
             if dev.model.startswith("VUE"):
-                if is_voltage:
+                # Live: an offline monitor reports a single Mains channel
+                # with null usage regardless of the requested energy unit
+                # (offline 8-CT monitor 7466 -> Mains: null/0.0/null only)
+                if not dev.deviceConnected.connected:
+                    channel_usages.append({
+                        "device_gid": dev.deviceGid,
+                        "channel_id": "Mains",
+                        "usage": None,
+                        "percentage": 0.0,
+                        "raw_usage": None,
+                        "included_in_total_usage": None,
+                        "nested_devices": [],
+                    })
+                elif is_voltage:
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains",
@@ -571,7 +634,7 @@ class SimulatorState(object):
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
-                    for i in range(1, 9):
+                    for i in range(1, self._vue_branch_count(dev) + 1):
                         ch_usage = self.usage_dict_1min.get(f"{dev.deviceGid}_{i}", 0.0) or 0.0
                         nested_ch = [
                             self._build_usage_device(child, is_voltage)
@@ -616,7 +679,7 @@ class SimulatorState(object):
                         "included_in_total_usage": None,
                         "nested_devices": nested_mains,
                     })
-                    for i in range(1, 9):
+                    for i in range(1, self._vue_branch_count(dev) + 1):
                         ch_usage = self.usage_dict_1min.get(f"{dev.deviceGid}_{i}", 0.0) or 0.0
                         ch_raw = ch_usage * 1000.0
                         pct = (ch_usage / mains_usage * 100.0) if mains_usage else 0.0
@@ -743,11 +806,14 @@ class SimulatorState(object):
             device_id = device.manufacturerDeviceId
             if selected is not None and device_id not in selected:
                 continue
+            # Live offline devices report percentage=null on every usage
+            # point (value null + attribute=MISSING)
+            offline = not device.deviceConnected.connected
             channels = []
             for sample in reading["channel_usages"]:
                 value = sample["usage"]
                 raw_usage = sample.get("raw_usage")
-                percentage = sample.get("percentage")
+                percentage = None if offline else sample.get("percentage")
                 if value is not None and energy_unit != "VOLTAGE":
                     value *= interval_seconds / 60
                 if raw_usage is not None and energy_unit != "VOLTAGE":
@@ -1336,14 +1402,13 @@ class SimulatorState(object):
 
     def get_peak_demand_config(self, device_id: str) -> dict[str, Any]:
         """Return the peak demand configuration for one energy monitor."""
-        config = self.peak_demand_configs.get(device_id)
-        if config is None:
-            config = {
-                "enabled": False,
-                "demand_goal_kwatts": None,
-                "loads": [],
-            }
-            self.peak_demand_configs[device_id] = config
+        # Reading config must not mutate state; unknown devices get the
+        # same defaults a fresh monitor would report, without persisting
+        config = self.peak_demand_configs.get(device_id) or {
+            "enabled": False,
+            "demand_goal_kwatts": None,
+            "loads": [],
+        }
         return {
             "device_id": device_id,
             "demand_goal_kwatts": config["demand_goal_kwatts"],
@@ -1392,31 +1457,73 @@ class SimulatorState(object):
 
         # The legacy AppAPI uses "1S"/"1MIN" style scales; the V1 API uses the
         # long names. Accept both.
-        interval_seconds = {
-            "1S": 1,
-            "SECOND": 1,
-            "1MIN": 60,
-            "MINUTE": 60,
-            "15MIN": 900,
-            "FIFTEEN_MINUTES": 900,
-            "1H": 3600,
-            "HOUR": 3600,
+        canonical = {
+            "1S": "SECOND",
+            "SECOND": "SECOND",
+            "1MIN": "MINUTE",
+            "MINUTE": "MINUTE",
+            "15MIN": "FIFTEEN_MINUTES",
+            "FIFTEEN_MINUTES": "FIFTEEN_MINUTES",
+            "1H": "HOUR",
+            "HOUR": "HOUR",
+            "1D": "DAY",
+            "DAY": "DAY",
+            "1W": "WEEK",
+            "WEEK": "WEEK",
+            "1MON": "MONTH",
+            "MONTH": "MONTH",
+            "1Y": "YEAR",
+            "YEAR": "YEAR",
         }.get(scale)
-        if interval_seconds is None:
+        if canonical is None:
             raise ValueError(f"Unsupported chart scale: {scale}")
         if energy_unit not in ("KilowattHours", "KILOWATT_HOURS"):
             raise ValueError(f"Energy unit {energy_unit} not yet supported")
 
-        duration = (end - start).total_seconds()
-        # Keep simulator responses bounded even for long ranges
-        samples = min(int(duration / interval_seconds) + 1, 10_000)
+        if canonical in ("MONTH", "YEAR"):
+            bin_seconds = _calendar_bin_seconds(start, end, canonical)
+            samples = len(bin_seconds)
+            # Approximate scale length used only for the sample-cap limit
+            unit_seconds = 31_536_000 if canonical == "YEAR" else 2_678_400
+        else:
+            interval = {
+                "SECOND": 1,
+                "MINUTE": 60,
+                "FIFTEEN_MINUTES": 900,
+                "HOUR": 3600,
+                "DAY": 86400,
+                "WEEK": 604800,
+            }[canonical]
+            # Live counts both endpoints (7 days at 1D -> 8 samples)
+            samples = int((end - start).total_seconds() / interval) + 1
+            bin_seconds = [float(interval)] * samples
+            unit_seconds = interval
+
+        limit = _CHART_RANGE_LIMITS_SECONDS.get(canonical)
+        if limit is None:
+            limit = _CHART_SAMPLE_CAP * unit_seconds
+        if samples > _CHART_SAMPLE_CAP or (end - start).total_seconds() > limit:
+            # Mirror the live rejection so oversized ranges 400 instead of
+            # silently truncating
+            raise ValueError(
+                f"requesting {_CHART_SCALE_WORDS[canonical]} data from "
+                f"{_format_time(start)} to {_format_time(end)} is larger than "
+                f"the allowed limit of {_format_iso8601_duration(limit)}"
+            )
 
         usage_1min = self.usage_dict_1min.get(f"{device_gid}_{channel}")
-        if usage_1min is None:
+        device = self.get_device_by_gid(device_gid)
+        if usage_1min is None or (
+            device is not None and not device.deviceConnected.connected
+        ):
+            # Live returns a full list of null samples for offline devices
             usage_list: list[Optional[float]] = [None] * samples
+        elif canonical in ("MONTH", "YEAR"):
+            # Stored usage is kWh for one minute; scale each calendar bin
+            # by its clipped length
+            usage_list = [usage_1min * secs / 60 for secs in bin_seconds]
         else:
-            # Stored usage is kWh for one minute; scale to the interval
-            value = usage_1min * interval_seconds / 60
+            value = usage_1min * unit_seconds / 60
             usage_list = [value] * samples
 
         return {
@@ -1446,7 +1553,7 @@ class SimulatorState(object):
         energyUnit: str,
     ) -> DeviceUsageResponse:
         if scale != "1MIN" or energyUnit != "KilowattHours":
-            raise Exception(
+            raise ValueError(
                 f"Scale {scale} or energyUnit {energyUnit} not yet supported"
             )
         deviceListUsage = DeviceListUsage(
@@ -1467,48 +1574,56 @@ class SimulatorState(object):
                 and device.parentChannelNum == parentChannelNum
             ):
                 device_usage = DeviceUsage(deviceGid=device.deviceGid, channelUsages=[])
+                # Live reports usage/percentage as null for offline devices
+                # (they stop reporting entirely rather than reporting zero)
+                offline = not device.deviceConnected.connected
                 channel_usages: list[ChannelUsage] = []
                 for channel in device.channels:
-                    usage = self.usage_dict_1min.get(
+                    usage = None if offline else self.usage_dict_1min.get(
                         f"{device.deviceGid}_{channel.channelNum}", 0.0
                     )
                     channel_usages.append(
                         ChannelUsage(
                             name=channel.name or "Main",
-                            percentage=0.0,
+                            percentage=None if offline else 0.0,
                             usage=usage,
                             deviceGid=device.deviceGid,
                             channelNum=channel.channelNum,
-                            nestedDevices=self.build_tree(
+                            # Live offline devices report empty nestedDevices
+                            nestedDevices=[]
+                            if offline
+                            else self.build_tree(
                                 device.deviceGid, channel.channelNum
                             ),
                         )
                     )
                 for sub_device in device.devices:
                     for channel in sub_device.channels:
-                        usage = self.usage_dict_1min.get(
+                        usage = None if offline else self.usage_dict_1min.get(
                             f"{sub_device.deviceGid}_{channel.channelNum}", 0.0
                         )
                         channel_usages.append(
                             ChannelUsage(
                                 name=channel.name or "Main",
-                                percentage=0.0,
+                                percentage=None if offline else 0.0,
                                 usage=usage,
                                 deviceGid=sub_device.deviceGid,
                                 channelNum=channel.channelNum,
-                                nestedDevices=self.build_tree(
+                                nestedDevices=[]
+                                if offline
+                                else self.build_tree(
                                     sub_device.deviceGid, channel.channelNum
                                 ),
                             )
                         )
                 if len(channel_usages) > 1:
-                    balance_usage = self.usage_dict_1min.get(
+                    balance_usage = None if offline else self.usage_dict_1min.get(
                         f"{device.deviceGid}_Balance", 0.0
                     )
                     channel_usages.append(
                         ChannelUsage(
                             name="Balance",
-                            percentage=0.0,
+                            percentage=None if offline else 0.0,
                             usage=balance_usage,
                             deviceGid=device.deviceGid,
                             channelNum="Balance",

@@ -25,6 +25,15 @@ from typing import Any
 import pytest
 
 from pyemvue import PyEmVue
+from pyemvue.device import VueDevice, VueDeviceChannel
+from pyemvue.enums import Scale, Unit
+from pyemvue.pyemvue import (
+    API_CHART_USAGE,
+    API_CUSTOMER_DEVICES,
+    API_DEVICES_USAGE,
+    API_GET_STATUS,
+    _format_time,
+)
 
 pytestmark = pytest.mark.live
 
@@ -145,6 +154,148 @@ def test_usages_v1_structure(live_vue: PyEmVue) -> None:
                     channel.usage is None or isinstance(channel.usage, (int, float)),
                     "channel usage is not numeric",
                 )
+
+
+@requires_live
+def test_legacy_devices_payload_vocabulary(live_vue: PyEmVue) -> None:
+    """Pin legacy device payload details observed live: no zipCode, string combinedVue."""
+    response = live_vue.auth.request("get", API_CUSTOMER_DEVICES)
+    response.raise_for_status()
+    devices = response.json().get("devices") or []
+    check(len(devices) > 0, "no devices in legacy customers/devices response")
+    for device in devices:
+        location = device.get("locationProperties")
+        if isinstance(location, dict):
+            # Live stopped including zipCode here (older captures had it);
+            # its return or further key removal is drift worth catching
+            check(
+                "zipCode" not in location,
+                "locationProperties again includes zipCode (live shape drift)",
+            )
+        combined = device.get("combinedVue", None)
+        check(
+            combined is None or isinstance(combined, str),
+            "combinedVue is neither null nor a string",
+        )
+        parsed = VueDevice().from_json_dictionary(device)
+        if combined is None or str(combined).strip().lower() in {"", "none", "false"}:
+            check(
+                parsed.combined_vue is False,
+                "unset combinedVue string parsed as combined",
+            )
+
+
+@requires_live
+def test_v1_devices_combined_vue_vocabulary(live_vue: PyEmVue) -> None:
+    """Pin V1 combined_vue string vocabulary (live sends "NONE", not null/true)."""
+    auth_v1 = live_vue.auth_v1
+    check(auth_v1 is not None, "no v1 auth session after login")
+    response = auth_v1.request("get", "customers/devices")
+    response.raise_for_status()
+    devices = response.json().get("devices") or []
+    check(len(devices) > 0, "no devices in v1 customers/devices response")
+    for device in devices:
+        combined = device.get("combined_vue", None)
+        check(
+            combined is None or isinstance(combined, str),
+            "combined_vue is neither null nor a string",
+        )
+        parsed = VueDevice().from_json_dictionary(device)
+        if combined is None or str(combined).strip().lower() in {"", "none", "false"}:
+            check(
+                parsed.combined_vue is False,
+                "unset combined_vue string parsed as combined",
+            )
+
+
+@requires_live
+def test_chart_usage_day_scale_and_range_limit(live_vue: PyEmVue) -> None:
+    """Chart endpoint supports day scales and rejects ranges past the live limit."""
+    import datetime
+
+    devices = live_vue.get_devices_v1()
+    monitors = [d for d in devices if d.device_type == "MONITOR"]
+    if not monitors:
+        pytest.skip("no monitors on account")
+    channel = VueDeviceChannel(gid=monitors[0].device_gid, channelNum="1,2,3")
+    end = datetime.datetime.now(datetime.timezone.utc)
+    start = end - datetime.timedelta(days=7)
+
+    # Day scale is accepted and returns one sample per interval
+    usage, _ = live_vue.get_chart_usage(
+        channel,
+        start=start,
+        end=end,
+        scale=Scale.DAY.value,
+        unit=Unit.KWH.value,
+    )
+    check(isinstance(usage, list), "chart usage day scale did not return a list")
+
+    # Ranges past the live second-scale limit are rejected with 400 rather
+    # than silently truncated (limit observed as PT1H6M40S)
+    url = API_CHART_USAGE.format(
+        deviceGid=channel.device_gid,
+        channel=channel.channel_num,
+        start=_format_time(start),
+        end=_format_time(end),
+        scale=Scale.SECOND.value,
+        unit=Unit.KWH.value,
+    )
+    response = live_vue.auth.request("get", url)
+    check(
+        response.status_code == 400,
+        "oversized chart range was not rejected with 400 (live limit drift)",
+    )
+
+
+@requires_live
+def test_offline_devices_report_null_usage(live_vue: PyEmVue) -> None:
+    """Offline devices report null usage/percentage in the legacy usage tree."""
+    import datetime
+
+    status = live_vue.auth.request("get", API_GET_STATUS)
+    status.raise_for_status()
+    connected = status.json().get("devicesConnected") or []
+    offline_gids = [
+        entry["deviceGid"]
+        for entry in connected
+        if entry.get("connected") is False
+    ]
+    if not offline_gids:
+        pytest.skip("no offline devices on account")
+
+    instant = datetime.datetime.now(datetime.timezone.utc)
+
+    def find_device(entries: list, gid: int):
+        for entry in entries:
+            if entry.get("deviceGid") == gid:
+                return entry
+            found = find_device(entry.get("nestedDevices") or [], gid)
+            if found is not None:
+                return found
+        return None
+
+    for gid in offline_gids:
+        url = API_DEVICES_USAGE.format(
+            deviceGids=gid,
+            instant=_format_time(instant),
+            scale=Scale.MINUTE.value,
+            unit=Unit.KWH.value,
+        )
+        response = live_vue.auth.request("get", url)
+        response.raise_for_status()
+        tree = response.json().get("deviceListUsages", {}).get("devices") or []
+        entry = find_device(tree, gid)
+        check(entry is not None, "offline device missing from usage tree")
+        for channel_usage in entry.get("channelUsages") or []:
+            check(
+                channel_usage.get("usage") is None,
+                "offline device channel reports a numeric usage",
+            )
+            check(
+                channel_usage.get("percentage") is None,
+                "offline device channel reports a numeric percentage",
+            )
 
 
 @requires_live

@@ -171,13 +171,21 @@ def get_app_api(
     method = (apiMethod or "").strip()
     if method == "getCurrentMonthPeakDemand":
         return state.get_current_month_peak_demand(deviceGid)
-    if method == "getChartUsage":
-        return state.get_chart_usage(
-            deviceGid, channel, start, end, scale, energyUnit
+    # Bad scales/units/oversized ranges are client errors; surface them as
+    # 400s instead of letting ValueError escape as a 500
+    try:
+        if method == "getChartUsage":
+            return state.get_chart_usage(
+                deviceGid, channel, start, end, scale, energyUnit
+            )
+        return state.get_devices_usage(
+            deviceGids,
+            instant or datetime.datetime.now(datetime.timezone.utc),
+            scale,
+            energyUnit,
         )
-    return state.get_devices_usage(
-        deviceGids, instant or datetime.datetime.now(datetime.timezone.utc), scale, energyUnit
-    )
+    except ValueError as err:
+        raise CustomException(400, str(err)) from err
 
 
 # ---------------------------------------------------------------------------

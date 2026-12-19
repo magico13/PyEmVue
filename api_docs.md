@@ -574,7 +574,6 @@ GET `/customers/devices`
             "locationProperties": {
                 "deviceGid": 2345,
                 "deviceName": "MyHome",
-                "zipCode": "12345",
                 "timeZone": "America/New_York",
                 "billingCycleStartDay": 15,
                 "usageCentPerKwHour": 15.0,
@@ -611,7 +610,6 @@ GET `/customers/devices`
             "locationProperties": {
                 "deviceGid": 3456,
                 "deviceName": "myplug",
-                "zipCode": "12345",
                 "timeZone": "America/New_York",
                 "billingCycleStartDay": 15,
                 "usageCentPerKwHour": 15.0,
@@ -651,7 +649,6 @@ GET `/devices/{deviceGid}/locationProperties`
 {
     "deviceGid": 1234,
     "deviceName": "Home",
-    "zipCode": "54321",
     "timeZone": "America/New_York",
     "billingCycleStartDay": 15,
     "usageCentPerKwHour": 15.0,

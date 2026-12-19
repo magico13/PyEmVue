@@ -8,6 +8,19 @@ from dateutil import tz
 
 from pyemvue.enums import UsageAttribute
 
+# combinedVue arrives as a JSON string: the legacy API sends "None" and V1
+# sends "NONE" when the device is not combined with another Vue. bool() on
+# those strings would be True, so compare against the unset vocabulary.
+_COMBINED_VUE_UNSET = {"", "none", "false"}
+
+
+def _parse_combined_vue(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in _COMBINED_VUE_UNSET
+
 
 class VueDevice(object):
     def __init__(
@@ -133,9 +146,9 @@ class VueDevice(object):
             self.load_gid = js["loadGid"]
 
         if "combined_vue" in js:
-            self.combined_vue = bool(js["combined_vue"])
+            self.combined_vue = _parse_combined_vue(js["combined_vue"])
         elif "combinedVue" in js:
-            self.combined_vue = bool(js["combinedVue"])
+            self.combined_vue = _parse_combined_vue(js["combinedVue"])
 
         if "primary_vue_device_id" in js:
             self.primary_vue_device_id = js["primary_vue_device_id"]

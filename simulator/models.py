@@ -27,6 +27,13 @@ def _format_time(time: datetime.datetime) -> str:
 # no per-device zone) matches the account's local wall-clock time.
 PROSE_TIME_ZONE: Optional[str] = None
 
+# Explicit English tables: strftime("%b")/("%p") are locale-dependent, and
+# the library's prose connectivity parser only understands English names.
+_MONTH_NAMES = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
 
 def _format_prose_time(
     time: datetime.datetime, time_zone: Optional[str] = None
@@ -52,8 +59,12 @@ def _format_prose_time(
     else:
         time = time.replace(tzinfo=None)
     time = time.replace(second=0, microsecond=0)
-    hour = time.strftime("%I").lstrip("0") or "12"
-    return f"since {time.strftime('%b')} {time.day}, {time.year}, {hour}:{time.minute:02d} {time.strftime('%p')}"
+    hour = time.hour % 12 or 12
+    meridiem = "AM" if time.hour < 12 else "PM"
+    return (
+        f"since {_MONTH_NAMES[time.month - 1]} {time.day}, {time.year}, "
+        f"{hour}:{time.minute:02d} {meridiem}"
+    )
 
 
 class SimulatorBase(BaseModel):
@@ -181,8 +192,8 @@ class SimulatorLocationProperties(SimulatorBase):
     # Live reports null for every device on this account
     peakDemandDollarPerKw: Optional[float] = None
     locationInformation: Optional[SimulatorLocationInformation] = None
-    # Live locationProperties carries utilityRateMods (null here); zipCode
-    # belongs to the separate device-properties endpoint, not this payload
+    # Live locationProperties carries utilityRateMods (null here); live no
+    # longer includes zipCode in this payload (older captures had it)
     utilityRateMods: Optional[Any] = None
 
 
@@ -233,19 +244,6 @@ class ChannelType(SimulatorBase):
     allowsBidirectional: bool
 
 
-class SimulatorLoad(SimulatorBase):
-    loadGid: int
-    schedulesEnabled: bool
-    nextScheduledEventText: Optional[str]
-    peakDemandEnabled: bool
-    excessGenerationEnabled: bool
-    energyManagementText: Optional[str]
-    energyManagementOverridden: bool
-    warningText: Optional[str]
-
-
-
-
 class CreateOutletRequest(SimulatorBase):
     deviceGid: int
     outletOn: bool = True
@@ -283,7 +281,8 @@ if TYPE_CHECKING:
 
 class ChannelUsage(SimulatorBase):
     name: str
-    percentage: float
+    # Offline devices report percentage=null alongside usage=null
+    percentage: Optional[float]
     nestedDevices: list["DeviceUsage"]
     usage: Optional[float]
     deviceGid: int
