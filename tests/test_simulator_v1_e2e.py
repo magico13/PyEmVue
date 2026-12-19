@@ -408,9 +408,9 @@ def test_simulator_v1_set_outlet_state_online_toggle(
     acknowledged, outlets = simulated_vue.set_outlet_state(
         "B0000C89109103c1001", enabled=False
     )
-    # The live API returns command_acknowledged: null on success; the library
-    # coerces that to False, so the simulator must not claim explicit True
-    assert acknowledged is False
+    # The live API returns command_acknowledged: null on success and the
+    # library passes it through as given, so the simulator must not claim True
+    assert acknowledged is None
     outlets_by_id = {o.device_id: o for o in outlets}
     assert outlets_by_id["B0000C89109103c1001"].outlet_on is False
     assert outlets_by_id["B0000C89109103c1001"].connected is True
@@ -422,7 +422,7 @@ def test_simulator_v1_set_outlet_state_online_toggle(
     acknowledged_on, outlets_on = simulated_vue.set_outlet_state(
         "B0000C89109103c1001", enabled=True
     )
-    assert acknowledged_on is False
+    assert acknowledged_on is None
     assert {o.device_id: o for o in outlets_on}["B0000C89109103c1001"].outlet_on is True
 
 

@@ -128,10 +128,10 @@ Wave 2 (shape-fidelity, per triage; V1 endpoints first, legacy second):
   `GET /v1/customers/devices/status` snapshots and `PUT
   /v1/customers/devices/settings` responses; the plug was restored to its
   original state. It is a real Emporia field, not a local invention — but it
-  is never `true`, so the library's `bool(j.get("command_acknowledged"))`
-  in `set_outlet_state`/async `update_outlet` always yields `False` on
-  success (ack-first-element is unreliable; the `outlets` snapshot is the
-  usable result).
+  is never `true`. `set_outlet_state` (sync + async) previously coerced it
+  with `bool()`, so the ack element was always `False`; it now passes the
+  raw value through (`true`/`false`/`null`, typed `Optional[bool]`). The
+  `outlets` snapshot remains the source of truth for the new state.
 - Error envelope: `{"error_code": "OTHER", "error_message": ..., "user_message": null}` (also used for 401).
 - `/customers/energy-monitor/peak-demand` GET has **no `enabled` key** (only `device_id`, `demand_goal_kwatts`, `loads`).
 - **SmartCar (Emporia's EV integration) was discontinued February 2024** (app

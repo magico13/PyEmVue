@@ -215,7 +215,8 @@ async def test_async_authentication_and_monitoring(
                 acknowledged, toggled = await vue.set_outlet_state(
                     "D5001A0000000000000001", True
                 )
-                assert acknowledged is False
+                # raw command_acknowledged pass-through; the mock sends null
+                assert acknowledged is None
                 assert toggled[0].outlet_on
                 assert next(d for d in devices if d.device_gid == 1001).connected
                 usage = await vue.get_device_list_usage_v1(

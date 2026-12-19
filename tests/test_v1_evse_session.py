@@ -731,7 +731,29 @@ def test_set_outlet_state() -> None:
             "outlet_on": True,
         },
     )
-    assert acknowledged is False
+    # command_acknowledged is passed through as given; the fixture sends null
+    assert acknowledged is None
     assert len(outlets) == 1
     assert outlets[0].outlet_on is True
     assert outlets[0].device_gid == 87157
+
+
+def test_set_outlet_state_passes_through_acknowledged() -> None:
+    """command_acknowledged is returned as given (true/false), not coerced."""
+    vue = PyEmVue()
+    mock_auth = MagicMock()
+
+    for ack_value in (True, False):
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.text = '{"dummy": true}'
+        mock_response.json.return_value = {
+            "command_acknowledged": ack_value,
+            "outlets": [],
+        }
+        mock_auth.request.return_value = mock_response
+        vue.auth_v1 = mock_auth
+
+        acknowledged, outlets = vue.set_outlet_state("B0000B0204c45bbefa9b7a", True)
+        assert acknowledged is ack_value
+        assert outlets == []

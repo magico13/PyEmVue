@@ -560,12 +560,15 @@ class PyEmVue(object):
 
     def set_outlet_state(
         self, device_id: str, enabled: bool
-    ) -> tuple[bool, list[OutletDevice]]:
+    ) -> tuple[Optional[bool], list[OutletDevice]]:
         """Turns a smart plug on or off through the V1 device settings endpoint.
 
         Unlike the legacy update_outlet, the API rejects commands for plugs
         that are not connected. Returns (acknowledged, outlets) from the
-        status snapshot included in the response.
+        status snapshot included in the response. `acknowledged` is the raw
+        `command_acknowledged` value (true/false/None) as given by the API;
+        the live API currently reports null even on success, so treat the
+        `outlets` snapshot - not this flag - as the source of truth.
         """
         payload = {
             "device_id": str(device_id),
@@ -577,11 +580,11 @@ class PyEmVue(object):
         )
         response.raise_for_status()
         outlets: list[OutletDevice] = []
-        acknowledged = False
+        acknowledged: Optional[bool] = None
         if response.text:
             j = response.json()
             if isinstance(j, dict):
-                acknowledged = bool(j.get("command_acknowledged"))
+                acknowledged = j.get("command_acknowledged")
                 for raw_outlet in j.get("outlets") or []:
                     outlets.append(OutletDevice().from_json_dictionary(raw_outlet))
         return acknowledged, outlets

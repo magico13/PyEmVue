@@ -187,7 +187,9 @@ The `get_outlets` call returns a list of outlets directly but it is also possibl
 The legacy `update_outlet` accepts commands for offline plugs (they are silently ignored by the plug). The V1 endpoint the Emporia web app uses rejects them instead:
 
 ```python
-# Keyed by the plug serial (device_id), not the gid
+# Keyed by the plug serial (device_id), not the gid.
+# `acknowledged` is the raw command_acknowledged value (true/false/null);
+# the live API reports null even on success, so check `outlets` for the new state.
 acknowledged, outlets = vue.set_outlet_state('PLUG_SERIAL', enabled=True)
 
 # Richer per-plug detail than the status endpoint

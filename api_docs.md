@@ -435,7 +435,7 @@ This is the endpoint the Emporia web app uses. Unlike the legacy `PUT /devices/o
 
 Two caveats observed against the live API:
 
-* `command_acknowledged` is `null` in the snapshot even for successful commands; it is not an error indicator.
+* `command_acknowledged` is `null` in the snapshot even for successful commands; it is not an error indicator. `pyemvue`'s `set_outlet_state` returns it as given (`true`/`false`/`null`) — rely on the returned `outlets` snapshot (or a follow-up status read) to confirm the new state instead.
 * The snapshot is eventually consistent and can briefly lag the command. When scripting a change followed by a read, allow at least a second before re-reading state (EVSE control has a similar propagation delay).
 
 The endpoint is polymorphic: `device_type` also accepts `EV_CHARGER` (with `charger_on` and optional `charging_rate`), `BATTERY`, and `THERMOSTAT` payloads.
