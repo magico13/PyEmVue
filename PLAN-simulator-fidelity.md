@@ -123,7 +123,15 @@ Wave 2 (shape-fidelity, per triage; V1 endpoints first, legacy second):
 
 ## Verified live-API facts (read-only, earlier this session)
 
-- `command_acknowledged` is **null** on success.
+- `command_acknowledged` is **null** on success. Re-verified live 2026-12-19
+  with an approved MyPlug toggle experiment: the key exists (null) in both
+  `GET /v1/customers/devices/status` snapshots and `PUT
+  /v1/customers/devices/settings` responses; the plug was restored to its
+  original state. It is a real Emporia field, not a local invention — but it
+  is never `true`, so the library's `bool(j.get("command_acknowledged"))`
+  in `set_outlet_state`/async `update_outlet` always yields `False` on
+  success (ack-first-element is unreliable; the `outlets` snapshot is the
+  usable result).
 - Error envelope: `{"error_code": "OTHER", "error_message": ..., "user_message": null}` (also used for 401).
 - `/customers/energy-monitor/peak-demand` GET has **no `enabled` key** (only `device_id`, `demand_goal_kwatts`, `loads`).
 - **SmartCar (Emporia's EV integration) was discontinued February 2024** (app

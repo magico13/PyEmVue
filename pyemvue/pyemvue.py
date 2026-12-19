@@ -732,7 +732,16 @@ class PyEmVue(object):
         return channel_types
 
     def get_vehicles(self) -> "list[Vehicle]":
-        """Get all vehicles under the current customer account."""
+        """Get all vehicles under the current customer account.
+
+        Deprecated by Emporia: the SmartCar EV integration was discontinued in
+        February 2024 (app version 3.8.0). Only vehicles added to the Emporia
+        app before February 6, 2024 may still return data, and vehicle status
+        typically reports "Unavailable". Kept for backward compatibility with
+        existing SmartCar setups only; not actively supported going forward.
+        Emporia EV chargers are unaffected and do not require this integration.
+        See https://help.emporiaenergy.com/en/articles/13297125-developer-access-future-integrations
+        """
         response = self.auth.request("get", API_VEHICLES)
         response.raise_for_status()
         vehicles: list[Vehicle] = []
@@ -743,7 +752,16 @@ class PyEmVue(object):
         return vehicles
 
     def get_vehicle_status(self, vehicle_gid: int) -> Optional[VehicleStatus]:
-        """Get details for the current vehicle."""
+        """Get details for the current vehicle.
+
+        Deprecated by Emporia: the SmartCar EV integration was discontinued in
+        February 2024 (app version 3.8.0). Only vehicles added to the Emporia
+        app before February 6, 2024 may still return data, and this call
+        typically reports an "Unavailable" status with no settings payload.
+        Kept for backward compatibility with existing SmartCar setups only;
+        not actively supported going forward. See
+        https://help.emporiaenergy.com/en/articles/13297125-developer-access-future-integrations
+        """
         url = API_VEHICLE_STATUS.format(vehicleGid=vehicle_gid)
         response = self.auth.request("get", url)
         response.raise_for_status()
