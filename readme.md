@@ -187,7 +187,9 @@ The `get_outlets` call returns a list of outlets directly but it is also possibl
 The legacy `update_outlet` accepts commands for offline plugs (they are silently ignored by the plug). The V1 endpoint the Emporia web app uses rejects them instead:
 
 ```python
-# Keyed by the plug serial (device_id), not the gid
+# Keyed by the plug serial (device_id), not the gid.
+# `acknowledged` is the raw command_acknowledged value (true/false/null);
+# the live API reports null even on success, so check `outlets` for the new state.
 acknowledged, outlets = vue.set_outlet_state('PLUG_SERIAL', enabled=True)
 
 # Richer per-plug detail than the status endpoint
@@ -470,6 +472,18 @@ Gets the usage in the scale and unit provided over the given time range. Returns
 - **unit**: The unit of measurement.
 
 ### Get Vehicles and Status (including battery charge level).
+
+> [!WARNING]
+> **Deprecated by Emporia — not supported going forward.** Emporia discontinued
+> its SmartCar EV integration in February 2024 (app version 3.8.0). Vehicles
+> added to the Emporia app before February 6, 2024 may still be listed, but
+> their status feed is sunset and status calls typically report `Unavailable`;
+> no new vehicles can be added. `get_vehicles()` and `get_vehicle_status()`
+> are kept only for backward compatibility with existing SmartCar setups and
+> are not actively supported. Emporia EV chargers are unaffected and do not
+> require this integration. See
+> [Emporia's developer access article](https://help.emporiaenergy.com/en/articles/13297125-developer-access-future-integrations).
+
 Note: this call may take an extended amount of time depending on the vehicle, and may "wake" the vehicle to check status - be mindful of call volume, and aware of 10 second timeout that will hit if the vehicle doesn't reply in time (future may want to increase that).
 
 ```python

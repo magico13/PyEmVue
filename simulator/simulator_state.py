@@ -7,6 +7,7 @@ import math
 import os
 from typing import Any, Optional
 
+from simulator import models as simulator_models
 from simulator.models import (
     ChannelType,
     CustomerDevicesResponse,
@@ -24,13 +25,112 @@ from simulator.models import (
     SimulatorLocationProperties,
     SimulatorOutlet,
     SimulatorSubDevice,
-    StatusResponse,
+    _format_prose_time,
     _format_time,
 )
 
 
+def _parent_channel_num_to_int(parent: Any, raw: Optional[str]) -> Any:
+    """Normalize a device's parent channel to the int channel number live uses.
+
+    The live /v1/devices endpoints report `parent_channel_num` as a plain
+    integer channel number (e.g. 1), while the simulator stores channel ids
+    like "Branch_1" or "1,2,3" (Mains = channels 1-3, reported as 1).
+    """
+    if raw is None:
+        return None
+    if raw.isdigit():
+        return int(raw)
+    if raw == "1,2,3":
+        # The simulator's Mains channel spans 1-3; live reports 1
+        return 1
+    channels = getattr(parent, "channels", None) if parent is not None else None
+    for ch in channels or []:
+        ch_id = getattr(ch, "channelId", None) or getattr(ch, "channel_id", None)
+        ch_num = getattr(ch, "channelNum", None) or getattr(ch, "channel_num", None)
+        if ch_id and ch_id.lower() == raw.lower() and ch_num and ch_num.isdigit():
+            return int(ch_num)
+    return None
+
+
+# Chart range limits measured against the live API, which rejects oversized
+# ranges with a 400 (PT1H6M40S for seconds, PT13H20M for minutes, PT11760H
+# for weeks, PT87840H for years). Scales without an observed live limit fall
+# back to a generous sample cap so pathological queries error instead of
+# silently truncating.
+_CHART_RANGE_LIMITS_SECONDS = {
+    "SECOND": 4_000,
+    "MINUTE": 48_000,
+    "WEEK": 42_336_000,
+    "YEAR": 316_224_000,
+}
+_CHART_SAMPLE_CAP = 50_000
+# Live EVSE entries report the Classic model; the simulator seeds a single
+# EVSE, so this is a fixed value rather than a per-device attribute.
+_EVSE_MODEL = "Classic"
+# Fallback 15-minute peak demand (kW) for a monitor with no seeded usage.
+_DEFAULT_PEAK_DEMAND_KW = 3.25
+_CHART_SCALE_WORDS = {
+    "SECOND": "Seconds",
+    "MINUTE": "Minutes",
+    "FIFTEEN_MINUTES": "Fifteen minutes",
+    "HOUR": "Hours",
+    "DAY": "Days",
+    "WEEK": "Weeks",
+    "MONTH": "Months",
+    "YEAR": "Years",
+}
+
+
+def _format_iso8601_duration(seconds: float) -> str:
+    """Format a duration like the live API's range-limit error messages."""
+    hours, remainder = divmod(int(seconds), 3600)
+    minutes, secs = divmod(remainder, 60)
+    text = "PT"
+    if hours:
+        text += f"{hours}H"
+    if minutes:
+        text += f"{minutes}M"
+    if secs or text == "PT":
+        text += f"{secs}S"
+    return text
+
+
+def _calendar_bin_seconds(
+    start: datetime.datetime, end: datetime.datetime, unit: str
+) -> list[float]:
+    """Seconds for each calendar-month/year bin clipped to [start, end].
+
+    Live chart endpoints bin MONTH/YEAR scales on calendar boundaries, with
+    the first and last bins clipped to the requested range.
+    """
+    tz = start.tzinfo
+    if unit == "YEAR":
+        cursor = datetime.datetime(start.year, 1, 1, tzinfo=tz)
+    else:
+        cursor = datetime.datetime(start.year, start.month, 1, tzinfo=tz)
+    bins: list[float] = []
+    while cursor <= end:
+        if unit == "YEAR":
+            next_cursor = datetime.datetime(cursor.year + 1, 1, 1, tzinfo=tz)
+        elif cursor.month == 12:
+            next_cursor = datetime.datetime(cursor.year + 1, 1, 1, tzinfo=tz)
+        else:
+            next_cursor = datetime.datetime(
+                cursor.year, cursor.month + 1, 1, tzinfo=tz
+            )
+        bin_start = max(cursor, start)
+        bin_end = min(next_cursor, end)
+        bins.append(max(0.0, (bin_end - bin_start).total_seconds()))
+        cursor = next_cursor
+    return bins
+
+
 class SimulatorState(object):
     def __init__(self):
+        # Render prose connectivity timestamps in the account's local zone so
+        # the legacy deviceConnected serializer matches live wall-clock time.
+        simulator_models.PROSE_TIME_ZONE = "America/New_York"
         self.customer = SimulatorCustomer(
             customerGid=1234,
             email="simulator@simulator.sim",
@@ -53,18 +153,13 @@ class SimulatorState(object):
             deviceName=None,
             displayName=None,
             deviceGid=1234,
-            zipCode="10001",
             billingCycleStartDay=1,
             usageCentPerKwHour=15.0,
-            peakDemandDollarPerKw=0.0,
-            locationInformation=SimulatorLocationInformation(
-                airConditioning="true",
-                heatSource="electricFurnace",
-                locationSqFt="2000",
-                numElectricCars="0",
-                locationType="houseMultiLevel",
-                numPeople="4",
-            ),
+            # Live reports null for every device here
+            peakDemandDollarPerKw=None,
+            # Populated per device in the add_* helpers (live: monitors,
+            # most plugs, and EVSEs carry it; some plugs report null)
+            locationInformation=None,
         )
 
         # V1 excess generation & EVSE telemetry state
@@ -87,6 +182,20 @@ class SimulatorState(object):
         }
         self.excess_sunrise: str = "2026-11-01T14:29:49Z"
         self.excess_sunset: str = "2026-11-02T00:10:38Z"
+
+        # Peak demand configuration for the VUE monitors, keyed by device_id
+        self.peak_demand_configs: dict[str, dict[str, Any]] = {
+            "A2112A04B4AC67B2B548201": {
+                "enabled": False,
+                "demand_goal_kwatts": 9.0,
+                "loads": [{"load_gid": 1005, "enabled": False}],
+            },
+            "A2112A04B4AC67B2B1006": {
+                "enabled": False,
+                "demand_goal_kwatts": 6.0,
+                "loads": [],
+            },
+        }
 
         script_dir = os.path.dirname(__file__)
         channel_types_file = script_dir + "/channel_types.json"
@@ -120,6 +229,12 @@ class SimulatorState(object):
             devices=self.devices,
         )
 
+    @staticmethod
+    def _vue_branch_count(dev: SimulatorDevice) -> int:
+        # Number of CT branches configured on a Vue monitor (live only
+        # exposes branches for CTs actually installed on the panel)
+        return len(dev.devices[0].channels) if dev.devices else 0
+
     def get_customers_devices_v1(self, include_channels: bool = True) -> dict[str, Any]:
         dev_list = []
         for dev in self.devices:
@@ -140,28 +255,12 @@ class SimulatorState(object):
                 dev_type = "EV_CHARGER"
                 cat = "EVSE"
                 charger = dev.evCharger
-                ev_charger_dict = {
-                    "device_id": dev.manufacturerDeviceId,
-                    "device_gid": dev.deviceGid,
-                    "category": "EVSE",
-                    "name": dev.locationProperties.deviceName or "EV",
-                    "connected": dev.deviceConnected.connected,
-                    "charger_on": charger.chargerOn,
-                    "charging_rate": charger.chargingRate,
-                    "max_charging_rate": charger.maxChargingRate,
-                    "charge_rate_amps": charger.chargingRate,
-                    "max_charge_rate_amps": charger.maxChargingRate,
-                    "charger_status": "CHARGING" if charger.chargerOn else "DISCONNECTED_OFF",
-                    "status": "CHARGING" if charger.chargerOn else "DISCONNECTED_OFF",
-                    "load_gid": charger.loadGid,
-                }
                 channels = [
                     {
                         "name": None,
                         "multiplier": 1.0,
                         "channel_type_gid": 25,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
                         "parent_channel_id": None,
                         "channel_classification": "FIFTY_AMP",
                         "has_data": True,
@@ -170,7 +269,6 @@ class SimulatorState(object):
             elif dev.outlet is not None:
                 dev_type = "OUTLET"
                 cat = "OUTLET"
-                ev_charger_dict = None
                 # The real V1 endpoint returns smart plugs flat: no nested
                 # "outlet" object, just load_gid (state lives on the status
                 # endpoint), so mirror that shape here
@@ -180,7 +278,6 @@ class SimulatorState(object):
                         "multiplier": 1.0,
                         "channel_type_gid": 23,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
                         "parent_channel_id": None,
                         "channel_classification": "FIFTY_AMP",
                         "has_data": True,
@@ -190,14 +287,12 @@ class SimulatorState(object):
                 # Vue monitor
                 dev_type = "MONITOR"
                 cat = "MONITOR"
-                ev_charger_dict = None
                 channels = [
                     {
                         "name": None,
                         "multiplier": 1.0,
                         "channel_type_gid": None,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
                         "parent_channel_id": None,
                         "channel_classification": "MAIN",
                         "has_data": True,
@@ -207,7 +302,6 @@ class SimulatorState(object):
                         "multiplier": 1.0,
                         "channel_type_gid": None,
                         "channel_id": "Mains_A",
-                        "channel_num": "Mains_A",
                         "parent_channel_id": "Mains",
                         "channel_classification": "MAIN",
                         "has_data": True,
@@ -217,7 +311,6 @@ class SimulatorState(object):
                         "multiplier": 1.0,
                         "channel_type_gid": None,
                         "channel_id": "Mains_B",
-                        "channel_num": "Mains_B",
                         "parent_channel_id": "Mains",
                         "channel_classification": "MAIN",
                         "has_data": True,
@@ -227,87 +320,84 @@ class SimulatorState(object):
                         "multiplier": 1.0,
                         "channel_type_gid": None,
                         "channel_id": "Mains_C",
-                        "channel_num": "Mains_C",
                         "parent_channel_id": "Mains",
                         "channel_classification": "MAIN",
                         "has_data": False,
                     },
                 ]
-                # Branch CTs derived from configured sub-device channels
+                # Branch CTs derived from configured sub-device channels.
+                # Live only returns branches for the CTs actually configured
+                # on the monitor (no padding to a fixed port count).
                 populated_channels = dev.devices[0].channels if dev.devices else []
-                populated_count = len(populated_channels) if dev.devices else 8
-                total_ports = max(16, populated_count)
-                for i in range(1, populated_count + 1):
-                    sub_ch = populated_channels[i - 1] if i <= len(populated_channels) else None
+                for i in range(1, len(populated_channels) + 1):
+                    sub_ch = populated_channels[i - 1]
                     is_solar = (i == 2)
-                    ch_name = (
-                        sub_ch.name
-                        if sub_ch and sub_ch.name
-                        else ("Solar" if is_solar else f"Channel {i}")
+                    ch_name = sub_ch.name if sub_ch.name else (
+                        "Solar" if is_solar else f"Channel {i}"
                     )
-                    ch_mult = sub_ch.channelMultiplier if sub_ch else 1.0
-                    ch_type_gid = (
-                        sub_ch.channelTypeGid
-                        if sub_ch and sub_ch.channelTypeGid
-                        else (13 if is_solar else 18)
-                    )
+                    ch_mult = sub_ch.channelMultiplier
+                    ch_type_gid = sub_ch.channelTypeGid or (13 if is_solar else 18)
                     channels.append({
                         "name": ch_name,
                         "multiplier": ch_mult,
                         "channel_type_gid": ch_type_gid,
                         "channel_id": f"Branch_{i}",
-                        "channel_num": str(i),
                         "parent_channel_id": None,
                         "channel_classification": "FIFTY_AMP",
                         "has_data": True,
-                    })
-                # Unpopulated CT ports
-                for i in range(populated_count + 1, total_ports + 1):
-                    channels.append({
-                        "name": None,
-                        "multiplier": 1.0,
-                        "channel_type_gid": None,
-                        "channel_id": f"Branch_{i}",
-                        "channel_num": str(i),
-                        "parent_channel_id": None,
-                        "channel_classification": "FIFTY_AMP",
-                        "has_data": False,
                     })
 
             device_item = {
                 "device_id": dev.manufacturerDeviceId,
                 "device_gid": dev.deviceGid,
-                "manufacturer_id": dev.manufacturerDeviceId,
                 "model": dev.model,
                 "firmware": dev.firmware,
                 "device_type": dev_type,
                 "category": cat,
                 "display_name": dev.locationProperties.displayName,
-                "device_name": dev.locationProperties.deviceName,
                 "site_gid": 5001,
                 "parent_device_id": parent_dev_id,
-                "parent_device_gid": dev.parentDeviceGid,
                 "parent_channel_id": parent_channel_id,
-                "parent_channel_num": parent_channel_num,
                 "time_zone": dev.locationProperties.timeZone,
                 "latitude": dev.locationProperties.latitudeLongitude.latitude,
                 "longitude": dev.locationProperties.latitudeLongitude.longitude,
+                "utility_rate_gid": dev.locationProperties.utilityRateGid,
+                "utility_rate_mods": None,
                 "billing_cycle_start_day": dev.locationProperties.billingCycleStartDay,
                 "usage_cent_per_kw_hour": dev.locationProperties.usageCentPerKwHour,
-                "energy_managements_configured": ["EXCESS_SOLAR"] if dev_type in ("MONITOR", "EV_CHARGER") else [],
+                # Live accounts with net metering + a buyback rate report both
+                "buyback_rate_cents_per_kwh": 4.2,
+                "net_metering": "NET_METERING",
+                "energy_managements_configured": [],
                 "supported_energy_managements": ["PEAK_DEMAND", "POWER_SMART", "EXCESS_SOLAR"] if dev_type == "MONITOR" else (["LOAD_SHARING", "EXCESS_SOLAR", "POWER_SMART", "PEAK_DEMAND"] if dev_type == "EV_CHARGER" else []),
                 "channels": channels if include_channels else [],
             }
             if dev.outlet is not None:
                 device_item["load_gid"] = dev.outlet.loadGid
-            if ev_charger_dict:
-                device_item["evCharger"] = ev_charger_dict
-                device_item["ev_charger"] = ev_charger_dict
-                device_item["charger_on"] = charger.chargerOn
-                device_item["charging_rate"] = charger.chargingRate
-                device_item["max_charging_rate"] = charger.maxChargingRate
-                device_item["charge_rate_amps"] = charger.chargingRate
-                device_item["max_charge_rate_amps"] = charger.maxChargingRate
+                # Live smart plug entries carry these; plugs are never
+                # generation-only or disabled in the simulator
+                device_item["disabled_since"] = None
+                device_item["generation_only"] = False
+            if dev_type == "MONITOR":
+                device_item["combined_vue"] = "NONE"
+                device_item["primary_vue_device_id"] = None
+            if dev_type == "EV_CHARGER":
+                # Live V1 device entries carry EVSE hardware fields flat; no
+                # nested evCharger/ev_charger object (the library falls back
+                # to parsing the flat entry when category == "EVSE")
+                device_item["load_gid"] = charger.loadGid
+                device_item["evse_model"] = _EVSE_MODEL
+                device_item["evse_branding"] = "EMPORIA"
+                device_item["evse_power_source"] = "NEMA"
+                device_item["evse_color"] = "WHITE"
+                device_item["evse_gun_type"] = "J1772"
+                device_item["invite2charge_code"] = None
+                device_item["breaker_pin"] = charger.breakerPIN
+                # Live EVSE entries carry the primary vehicle's brand when one
+                # is configured on the account (ours: Tesla via SmartCar)
+                device_item["primary_vehicle_brand"] = "TESLA"
+                device_item["power_smart_monitor_device_id"] = None
+                device_item["power_smart_upgraded"] = False
             dev_list.append(device_item)
 
         return {"devices": dev_list}
@@ -334,7 +424,6 @@ class SimulatorState(object):
                 "parent_channel_id": None,
                 "channel_num": "1,2,3",
                 "sub_type": None,
-                "has_data": True,
                 "nested_devices": nested_under_mains,
             })
             channels.append({
@@ -343,7 +432,6 @@ class SimulatorState(object):
                 "parent_channel_id": "Mains",
                 "channel_num": "Mains_A",
                 "sub_type": None,
-                "has_data": True,
                 "nested_devices": [],
             })
             channels.append({
@@ -352,7 +440,6 @@ class SimulatorState(object):
                 "parent_channel_id": "Mains",
                 "channel_num": "Mains_B",
                 "sub_type": None,
-                "has_data": True,
                 "nested_devices": [],
             })
             channels.append({
@@ -361,10 +448,10 @@ class SimulatorState(object):
                 "parent_channel_id": "Mains",
                 "channel_num": "Mains_C",
                 "sub_type": None,
-                "has_data": False,
                 "nested_devices": [],
             })
-            for i in range(1, 9):
+            # Only the CTs configured on the monitor exist as channels
+            for i in range(1, self._vue_branch_count(dev) + 1):
                 is_solar = (i == 2)
                 nested = [
                     self._build_channel_device(child)
@@ -375,29 +462,23 @@ class SimulatorState(object):
                     "display_name": "Solar" if is_solar else f"Channel {i}",
                     "channel_id": f"Branch_{i}",
                     "parent_channel_id": None,
-                    "channel_num": str(i),
                     "sub_type": "Solar" if is_solar else None,
-                    "has_data": True,
                     "nested_devices": nested,
                 })
-            for i in range(9, 17):
-                channels.append({
-                    "display_name": f"Channel {i}",
-                    "channel_id": f"Branch_{i}",
-                    "parent_channel_id": None,
-                    "channel_num": str(i),
-                    "sub_type": None,
-                    "has_data": False,
-                    "nested_devices": [],
-                })
         else:
+            # Live nested plug/EVSE channels carry a sub_type label
+            if dev.evCharger is not None:
+                sub_type = "EV Charger"
+            elif dev.outlet is not None:
+                sub_type = "Smart Outlet"
+            else:
+                sub_type = None
             channels.append({
                 "display_name": dev.locationProperties.deviceName or "Main",
                 "channel_id": "Mains",
                 "parent_channel_id": None,
                 "channel_num": "1,2,3",
-                "sub_type": None,
-                "has_data": True,
+                "sub_type": sub_type,
                 "nested_devices": [],
             })
 
@@ -405,6 +486,9 @@ class SimulatorState(object):
             "device_gid": dev.deviceGid,
             "device_id": dev.manufacturerDeviceId,
             "channels": channels,
+            # Live channel topology carries linked_devices (empty unless the
+            # device is linked to a channel of another monitor)
+            "linked_devices": [],
         }
 
     def get_sites_v1(self) -> dict[str, Any]:
@@ -415,7 +499,7 @@ class SimulatorState(object):
                     "display_name": "Home",
                     "latitude": self.default_location_props.latitudeLongitude.latitude,
                     "longitude": self.default_location_props.latitudeLongitude.longitude,
-                    "time_zone": self.default_location_props.timeZone,
+                    # Live sites entries carry `timezone` only (no time_zone)
                     "timezone": self.default_location_props.timeZone,
                     "device_ids": [d.manufacturerDeviceId for d in self.devices],
                     "customer_emails": [self.customer.email],
@@ -429,8 +513,8 @@ class SimulatorState(object):
                     },
                     "billing_cycle_start_day": 1,
                     "usage_cents_per_kwh": self.default_location_props.usageCentPerKwHour,
-                    "buyback_rate_cents_per_kwh": None,
-                    "net_metering": None,
+                    "buyback_rate_cents_per_kwh": 4.2,
+                    "net_metering": "NET_METERING",
                     "utility_provider": None,
                     "utility_rate_gid": None,
                     "utility_rate_mods": None,
@@ -466,12 +550,23 @@ class SimulatorState(object):
 
             channel_usages = []
             if dev.model.startswith("VUE"):
-                if is_voltage:
+                # Live: an offline monitor reports a single Mains channel
+                # with null usage regardless of the requested energy unit
+                # (offline 8-CT monitor 7466 -> Mains: null/0.0/null only)
+                if not dev.deviceConnected.connected:
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
-                        "name": "Main",
+                        "usage": None,
+                        "percentage": 0.0,
+                        "raw_usage": None,
+                        "included_in_total_usage": None,
+                        "nested_devices": [],
+                    })
+                elif is_voltage:
+                    channel_usages.append({
+                        "device_gid": dev.deviceGid,
+                        "channel_id": "Mains",
                         "usage": 120.75,
                         "percentage": 100.0,
                         "raw_usage": 120.75,
@@ -481,8 +576,6 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains_A",
-                        "channel_num": "Mains_A",
-                        "name": "Main_A",
                         "usage": 120.4,
                         "percentage": None,
                         "raw_usage": 120.4,
@@ -492,8 +585,6 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains_B",
-                        "channel_num": "Mains_B",
-                        "name": "Main_B",
                         "usage": 121.1,
                         "percentage": None,
                         "raw_usage": 121.1,
@@ -503,8 +594,6 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains_C",
-                        "channel_num": "Mains_C",
-                        "name": "Main_C",
                         "usage": 0.0,
                         "percentage": None,
                         "raw_usage": 0.0,
@@ -526,8 +615,6 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
-                        "name": "Main",
                         "usage": None,
                         "percentage": 0.0,
                         "raw_usage": None,
@@ -537,8 +624,6 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains_A",
-                        "channel_num": "Mains_A",
-                        "name": "Main_A",
                         "usage": mains_ah * 0.501,
                         "percentage": 0.0,
                         "raw_usage": None,
@@ -548,15 +633,13 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains_B",
-                        "channel_num": "Mains_B",
-                        "name": "Main_B",
                         "usage": mains_ah * 0.499,
                         "percentage": 0.0,
                         "raw_usage": None,
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
-                    for i in range(1, 9):
+                    for i in range(1, self._vue_branch_count(dev) + 1):
                         ch_usage = self.usage_dict_1min.get(f"{dev.deviceGid}_{i}", 0.0) or 0.0
                         nested_ch = [
                             self._build_usage_device(child, is_voltage)
@@ -567,8 +650,6 @@ class SimulatorState(object):
                         channel_usages.append({
                             "device_gid": dev.deviceGid,
                             "channel_id": f"Branch_{i}",
-                            "channel_num": str(i),
-                            "name": f"Channel {i}",
                             "usage": ch_usage * 1000.0 / 120.0,
                             "percentage": 0.0,
                             "raw_usage": None,
@@ -578,8 +659,6 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "TotalUsage",
-                        "channel_num": "TotalUsage",
-                        "name": "TotalUsage",
                         "usage": mains_ah,
                         "percentage": 0.0,
                         "raw_usage": None,
@@ -588,7 +667,6 @@ class SimulatorState(object):
                     })
                 else:
                     mains_usage = self.usage_dict_1min.get(f"{dev.deviceGid}_1,2,3", 85 * 240 / 60000) or 0.0
-                    mains_raw = mains_usage * 1000.0
 
                     nested_mains = [
                         self._build_usage_device(child, is_voltage)
@@ -598,15 +676,15 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
-                        "name": "Main",
                         "usage": mains_usage,
                         "percentage": 100.0,
-                        "raw_usage": mains_raw,
+                        # Live reports raw_usage=null on the monitor's Mains
+                        # channel (only branch CTs ever carry a float raw)
+                        "raw_usage": None,
                         "included_in_total_usage": None,
                         "nested_devices": nested_mains,
                     })
-                    for i in range(1, 9):
+                    for i in range(1, self._vue_branch_count(dev) + 1):
                         ch_usage = self.usage_dict_1min.get(f"{dev.deviceGid}_{i}", 0.0) or 0.0
                         ch_raw = ch_usage * 1000.0
                         pct = (ch_usage / mains_usage * 100.0) if mains_usage else 0.0
@@ -618,8 +696,6 @@ class SimulatorState(object):
                         channel_usages.append({
                             "device_gid": dev.deviceGid,
                             "channel_id": f"Branch_{i}",
-                            "channel_num": str(i),
-                            "name": f"Channel {i}",
                             "usage": ch_usage,
                             "percentage": pct,
                             "raw_usage": ch_raw,
@@ -630,58 +706,52 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Balance",
-                        "channel_num": "Balance",
-                        "name": "Balance",
                         "usage": bal_usage,
                         "percentage": (bal_usage / mains_usage * 100.0) if mains_usage else 0.0,
-                        "raw_usage": bal_usage * 1000.0,
+                        # Live: Mains/TotalUsage/Balance carry raw_usage=null
+                        "raw_usage": None,
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "TotalUsage",
-                        "channel_num": "TotalUsage",
-                        "name": "TotalUsage",
                         "usage": mains_usage,
                         "percentage": 100.0,
-                        "raw_usage": mains_raw,
+                        "raw_usage": None,
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
             else:
+                # An offline device reports usage=null with percentage=0.0
+                # (live: offline plug 180318 -> usage null, percentage 0.0)
+                offline = not dev.deviceConnected.connected
                 if is_voltage:
                     volts = 240.0 if dev.evCharger is not None else 120.0
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
-                        "name": dev.locationProperties.deviceName or "Main",
-                        "usage": volts,
-                        "percentage": 100.0,
-                        "raw_usage": volts,
+                        "usage": None if offline else volts,
+                        "percentage": 0.0 if offline else 100.0,
+                        "raw_usage": None if offline else volts,
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains_A",
-                        "channel_num": "Mains_A",
-                        "name": "Main_A",
-                        "usage": 120.0,
+                        "usage": None if offline else 120.0,
                         "percentage": None,
-                        "raw_usage": 120.0,
+                        "raw_usage": None if offline else 120.0,
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains_B",
-                        "channel_num": "Mains_B",
-                        "name": "Main_B",
-                        "usage": 120.0 if dev.evCharger is not None else 0.0,
+                        "usage": None if offline else (120.0 if dev.evCharger is not None else 0.0),
                         "percentage": None,
-                        "raw_usage": 120.0 if dev.evCharger is not None else 0.0,
+                        "raw_usage": None if offline else (120.0 if dev.evCharger is not None else 0.0),
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
@@ -690,11 +760,9 @@ class SimulatorState(object):
                     channel_usages.append({
                         "device_gid": dev.deviceGid,
                         "channel_id": "Mains",
-                        "channel_num": "1,2,3",
-                        "name": dev.locationProperties.deviceName or "Main",
-                        "usage": usage,
-                        "percentage": 100.0,
-                        "raw_usage": usage * 1000.0,
+                        "usage": None if offline else usage,
+                        "percentage": 0.0 if offline else 100.0,
+                        "raw_usage": None if offline else usage * 1000.0,
                         "included_in_total_usage": None,
                         "nested_devices": [],
                     })
@@ -743,14 +811,29 @@ class SimulatorState(object):
             device_id = device.manufacturerDeviceId
             if selected is not None and device_id not in selected:
                 continue
+            # Live offline devices report percentage=null on every usage
+            # point (value null + attribute=MISSING)
+            offline = not device.deviceConnected.connected
             channels = []
             for sample in reading["channel_usages"]:
                 value = sample["usage"]
+                raw_usage = sample.get("raw_usage")
+                percentage = None if offline else sample.get("percentage")
                 if value is not None and energy_unit != "VOLTAGE":
                     value *= interval_seconds / 60
-                point = {"value": value}
-                if value is None:
-                    point["attribute"] = "MISSING"
+                if raw_usage is not None and energy_unit != "VOLTAGE":
+                    raw_usage *= interval_seconds / 60
+                # Live usage points always carry attribute/percentage/
+                # raw_usage/included_in_total_usage alongside value. Normal
+                # points have attribute=null; points with no data (offline
+                # devices) are marked attribute="MISSING".
+                point = {
+                    "value": value,
+                    "attribute": None if value is not None else "MISSING",
+                    "percentage": percentage,
+                    "raw_usage": raw_usage,
+                    "included_in_total_usage": sample.get("included_in_total_usage"),
+                }
                 channels.append(
                     {
                         "device_id": device_id,
@@ -783,17 +866,18 @@ class SimulatorState(object):
         }
 
     def _build_usage_device(self, dev: SimulatorDevice, is_voltage: bool) -> dict[str, Any]:
+        # Nested channel usages: live always reports raw_usage=null here, and
+        # an offline nested device reports usage=null with percentage=0.0.
+        offline = not dev.deviceConnected.connected
         if is_voltage:
             volts = 240.0 if dev.evCharger is not None else 120.0
             usages = [
                 {
                     "device_gid": dev.deviceGid,
                     "channel_id": "Mains",
-                    "channel_num": "1,2,3",
-                    "name": dev.locationProperties.deviceName or "Main",
-                    "usage": volts,
-                    "percentage": 100.0,
-                    "raw_usage": volts,
+                    "usage": None if offline else volts,
+                    "percentage": 0.0 if offline else 100.0,
+                    "raw_usage": None,
                     "included_in_total_usage": None,
                     "nested_devices": [],
                 }
@@ -804,11 +888,9 @@ class SimulatorState(object):
                 {
                     "device_gid": dev.deviceGid,
                     "channel_id": "Mains",
-                    "channel_num": "1,2,3",
-                    "name": dev.locationProperties.deviceName or "Main",
-                    "usage": u,
-                    "percentage": 100.0,
-                    "raw_usage": u * 1000.0,
+                    "usage": None if offline else u,
+                    "percentage": 0.0 if offline else 100.0,
+                    "raw_usage": None,
                     "included_in_total_usage": None,
                     "nested_devices": [],
                 }
@@ -818,14 +900,97 @@ class SimulatorState(object):
             "channel_usages": usages,
         }
 
-    def get_status(self) -> StatusResponse:
-        return StatusResponse(
-            devicesConnected=[device.deviceConnected for device in self.devices],
-            evChargers=self.chargers,
-            loads=[],
-            batteries=[],
-            outlets=self.outlets,
-        )
+    def get_status(self) -> dict[str, Any]:
+        """Legacy GET /customers/devices/status payload.
+
+        Live shape: batteries, devicesConnected (camelCase, gid-only),
+        evChargers (camelCase UI fields), loads, outlets (camelCase). The
+        V1 snake_case shape lives in get_status_v1.
+        """
+        devices_connected = [
+            {
+                "deviceGid": d.deviceGid,
+                "connected": d.deviceConnected.connected,
+                # Live legacy status reports offlineSince as the prose form
+                # ("since Feb 23, 2025, 6:21 PM"), not ISO
+                "offlineSince": (
+                    _format_prose_time(d.deviceConnected.offlineSince)
+                    if d.deviceConnected.offlineSince
+                    else None
+                ),
+            }
+            for d in self.devices
+        ]
+
+        ev_chargers = []
+        for d in self.devices:
+            if d.evCharger is None:
+                continue
+            charger = d.evCharger
+            ev_chargers.append({
+                "deviceGid": d.deviceGid,
+                "loadGid": charger.loadGid,
+                # Static UI strings matching the live account's standby state;
+                # the simulator does not model live charging-session messages
+                "message": "EV is not accepting charge",
+                "status": "Standby",
+                "icon": "CarConnected",
+                "iconLabel": "Offering Charge",
+                "debugCode": "311",
+                "iconDetailText": (
+                    "Check your vehicle for a scheduled charge time."
+                ),
+                "faultText": None,
+                "proControlCode": None,
+                "breakerPIN": charger.breakerPIN,
+                "chargerOn": charger.chargerOn,
+                "chargingRate": charger.chargingRate,
+                "maxChargingRate": charger.maxChargingRate,
+                "loadManagementEnabled": False,
+                "hideChargeRateSliderText": None,
+            })
+
+        # Seed loads from the account-global excess-generation config,
+        # de-duplicated by load gid. Live instead reports one entry per load
+        # gid each monitor manages; modeling true per-monitor load assignment
+        # is out of scope, so every monitor shares the same seeded loads.
+        loads: list[dict[str, Any]] = []
+        seen_load_gids: set[int] = set()
+        for d in self.devices:
+            if not d.model.startswith("VUE"):
+                continue
+            for load in self.excess_generation_loads:
+                gid = int(load.get("load_gid", 0))
+                if gid and gid not in seen_load_gids:
+                    seen_load_gids.add(gid)
+                    loads.append({
+                        "loadGid": gid,
+                        "schedulesEnabled": False,
+                        "nextScheduledEventText": None,
+                        "peakDemandEnabled": False,
+                        "excessGenerationEnabled": bool(load.get("enabled", False)),
+                        "energyManagementText": None,
+                        "energyManagementOverridden": False,
+                        "warningText": None,
+                    })
+
+        outlets = [
+            {
+                "deviceGid": d.deviceGid,
+                "outletOn": d.outlet.outletOn,
+                "loadGid": d.outlet.loadGid,
+            }
+            for d in self.devices
+            if d.outlet is not None
+        ]
+
+        return {
+            "batteries": [],
+            "devicesConnected": devices_connected,
+            "evChargers": ev_chargers,
+            "loads": loads,
+            "outlets": outlets,
+        }
 
     def get_status_v1(
         self, command_acknowledged: Optional[bool] = None
@@ -834,26 +999,26 @@ class SimulatorState(object):
         for d in self.devices:
             if d.evCharger is not None:
                 charger = d.evCharger
+                offline_str = (
+                    _format_time(d.deviceConnected.offlineSince)
+                    if d.deviceConnected.offlineSince
+                    else None
+                )
+                # Live V1 shape: snake_case keys only, no camelCase aliases
                 evses.append({
                     "device_id": d.manufacturerDeviceId,
-                    "deviceId": d.manufacturerDeviceId,
                     "device_gid": d.deviceGid,
-                    "deviceGid": d.deviceGid,
                     "load_gid": charger.loadGid,
-                    "loadGid": charger.loadGid,
-                    "category": "EVSE",
-                    "name": d.locationProperties.deviceName or "EV",
                     "connected": d.deviceConnected.connected,
-                    "charger_on": charger.chargerOn,
-                    "chargerOn": charger.chargerOn,
+                    "offline_since": offline_str,
                     "charging_rate": charger.chargingRate,
-                    "chargingRate": charger.chargingRate,
                     "max_charging_rate": charger.maxChargingRate,
-                    "maxChargingRate": charger.maxChargingRate,
-                    "charge_rate_amps": charger.chargingRate,
-                    "max_charge_rate_amps": charger.maxChargingRate,
                     "charger_status": "CHARGING" if charger.chargerOn else "DISCONNECTED_OFF",
-                    "status": "CHARGING" if charger.chargerOn else "DISCONNECTED_OFF",
+                    "temperature_derated": False,
+                    "active_energy_managements": [],
+                    "overridden_energy_managements": [],
+                    "next_scheduled_event": None,
+                    "override": None,
                 })
         outlets = []
         for d in self.devices:
@@ -865,38 +1030,56 @@ class SimulatorState(object):
                 )
                 outlets.append({
                     "device_id": d.manufacturerDeviceId,
-                    "deviceId": d.manufacturerDeviceId,
                     "device_gid": d.deviceGid,
-                    "deviceGid": d.deviceGid,
                     "load_gid": d.outlet.loadGid,
-                    "loadGid": d.outlet.loadGid,
                     "outlet_on": d.outlet.outletOn,
-                    "outletOn": d.outlet.outletOn,
                     "connected": d.deviceConnected.connected,
                     "offline_since": offline_str,
-                    "offlineSince": offline_str,
+                    "active_energy_managements": [],
+                    "overridden_energy_managements": [],
+                    "next_scheduled_event": None,
+                    "override": None,
                 })
         devices_conn = []
         for d in self.devices:
-            offline_str = _format_time(d.deviceConnected.offlineSince) if d.deviceConnected.offlineSince else None
+            # Live devices_connected uses the prose offline form, unlike the
+            # ISO form used by the outlets/evses/monitors lists above/below
+            offline_str = (
+                _format_prose_time(d.deviceConnected.offlineSince)
+                if d.deviceConnected.offlineSince
+                else None
+            )
             devices_conn.append({
                 "device_id": d.manufacturerDeviceId,
-                "deviceId": d.manufacturerDeviceId,
                 "device_gid": d.deviceGid,
-                "deviceGid": d.deviceGid,
                 "connected": d.deviceConnected.connected,
                 "offline_since": offline_str,
-                "offlineSince": offline_str,
             })
+
+        monitors = []
+        for d in self.devices:
+            if d.model.startswith("VUE"):
+                offline_str = (
+                    _format_time(d.deviceConnected.offlineSince)
+                    if d.deviceConnected.offlineSince
+                    else None
+                )
+                monitors.append({
+                    "device_id": d.manufacturerDeviceId,
+                    "device_gid": d.deviceGid,
+                    "connected": d.deviceConnected.connected,
+                    "offline_since": offline_str,
+                })
 
         return {
             "command_acknowledged": command_acknowledged,
             "evses": evses,
-            "evChargers": evses,
             "outlets": outlets,
             "devices_connected": devices_conn,
-            "devicesConnected": devices_conn,
-            "loads": [],
+            "monitors": monitors,
+            "thermostats": [],
+            "appliances": [],
+            "vehicles": [],
             "batteries": [],
         }
 
@@ -925,51 +1108,24 @@ class SimulatorState(object):
         status_str = "CHARGING" if is_on else "DISCONNECTED_OFF"
         button_act = "MANAGE" if is_on else "TURN_ON"
         button_beh = "OVERRIDE_EXCESS_SOLAR" if is_on else None
-        subtext = "EXCESS_SOLAR_PAUSED" if self.evse_override_excess_solar else None
+        # Live reports subtext_type under status whenever excess solar is
+        # engaged, even mid-charge (PAUSED only once the session was
+        # overridden); null when nothing is configured.
+        if self.evse_override_excess_solar:
+            subtext = "EXCESS_SOLAR_PAUSED"
+        elif is_on:
+            subtext = "EXCESS_SOLAR"
+        else:
+            subtext = None
         subtext_params = ["2026-11-01T20:00:00Z"]
 
+        # Live key set: nested status/button_info/charge_rate_controller/
+        # next_event objects only; no flat mirrors, no device_id
         return {
-            "device_id": dev_id,
-            "session_active": self.evse_session_active and is_on,
-            "energy_delivered": self.evse_energy_delivered if is_on else None,
-            "cost": self.evse_cost if is_on else None,
-            "active_charging_minutes": self.evse_active_charging_minutes if is_on else None,
-            "charging_rate_kw": kw if is_on else None,
-            "charging_rate_amps": rate_amps if is_on else None,
-            "offered_amps": max_amps if is_on else None,
-            "plug_in": plug_in_str,
-            "fault_code": None,
-            "charger_status": status_str,
-            "button_action": button_act,
-            "subtext_type": subtext,
-            "subtext_parameters": subtext_params,
-            "button_behavior": button_beh,
-            "charging_rate_controller": self.evse_controller if is_on else None,
-            "charging_rate_controller_warning": None,
-            "charge_rate_controller_type": "EXCESS_SOLAR",
-            "charge_rate_controller_status": "WORKING_CORRECTLY",
-            "charge_rate_controller_offline_device_name": None,
-            "charge_rate_controller_additional_amps": 6.0,
-            "charge_rate_controller_guaranteed_amps": 12.0,
-            "next_event_type": "START",
-            "next_event_time": next_event_time_str,
-            "next_event_actor": "SOLAR_WINDOW",
-            "next_event_subtext_parameters": ["UtilityPartner"],
             "status": {
                 "charger_status": status_str,
                 "subtext_type": subtext,
                 "subtext_parameters": subtext_params,
-            },
-            "button_info": {
-                "text": button_act,
-                "behavior": button_beh,
-            },
-            "charge_rate_controller": {
-                "controller_type": "EXCESS_SOLAR",
-                "status": "WORKING_CORRECTLY",
-                "offline_device_name": None,
-                "additional_amps": 6.0,
-                "guaranteed_amps": 12.0,
             },
             "next_event": {
                 "event_type": "START",
@@ -977,6 +1133,29 @@ class SimulatorState(object):
                 "event_actor": "SOLAR_WINDOW",
                 "subtext_parameters": ["UtilityPartner"],
             },
+            "fault_code": None,
+            "button_info": {
+                "text": button_act,
+                "behavior": button_beh,
+            },
+            "session_active": self.evse_session_active and is_on,
+            "active_charging_minutes": self.evse_active_charging_minutes if is_on else None,
+            "cost": self.evse_cost if is_on else None,
+            "energy_delivered": self.evse_energy_delivered if is_on else None,
+            "charging_rate_kw": kw if is_on else None,
+            "charging_rate_controller": self.evse_controller if is_on else None,
+            "charging_rate_controller_warning": None,
+            "charge_rate_controller": {
+                "controller_type": "EXCESS_SOLAR",
+                "status": "WORKING_CORRECTLY",
+                "local_pcs_status": "NORMAL",
+                "offline_device_name": None,
+                "additional_amps": 6.0,
+                "guaranteed_amps": 12.0,
+            },
+            "charging_rate_amps": int(rate_amps) if is_on else None,
+            "offered_amps": int(max_amps) if is_on else None,
+            "plug_in": plug_in_str,
         }
 
     def post_evse_control(self, device_id: str, command: str) -> bool:
@@ -1010,23 +1189,73 @@ class SimulatorState(object):
         return True
 
     def get_evses_v1(self, device_ids: Optional[list[str]] = None) -> dict[str, Any]:
+        # Live key set for GET /v1/devices/evses (flat snake_case entries)
         success_list = []
+        matched_ids: set[str] = set()
         for d in self.devices:
-            if d.evCharger is not None:
-                if not device_ids or d.manufacturerDeviceId in device_ids or str(d.deviceGid) in device_ids:
-                    c = d.evCharger
-                    success_list.append({
-                        "device_id": d.manufacturerDeviceId,
-                        "category": "EVSE",
-                        "name": d.locationProperties.deviceName or "EV",
-                        "connected": d.deviceConnected.connected,
-                        "charger_on": c.chargerOn,
-                        "charging_rate": c.chargingRate,
-                        "max_charging_rate": c.maxChargingRate,
-                        "charge_rate_amps": c.chargingRate,
-                        "max_charge_rate_amps": c.maxChargingRate,
-                    })
-        return {"success": success_list}
+            if d.evCharger is None:
+                continue
+            if (
+                device_ids is not None
+                and d.manufacturerDeviceId not in device_ids
+                and str(d.deviceGid) not in device_ids
+            ):
+                continue
+            matched_ids.add(d.manufacturerDeviceId)
+            matched_ids.add(str(d.deviceGid))
+            c = d.evCharger
+            parent_dev = self.get_device_by_gid(d.parentDeviceGid)
+            parent_device_id = parent_dev.manufacturerDeviceId if parent_dev else None
+            # Live reports parent_channel_num as a plain int (channel 1);
+            # map the simulator's "1,2,3" (Mains) channel id to 1.
+            parent_channel_num: Any = _parent_channel_num_to_int(
+                parent_dev, d.parentChannelNum
+            )
+            connected_changed = _format_time(
+                d.deviceConnected.offlineSince or self.customer.createdAt
+            )
+            success_list.append({
+                "device_id": d.manufacturerDeviceId,
+                "category": "EVSE",
+                "name": d.locationProperties.deviceName or "EV",
+                "device_description": None,
+                "connected": d.deviceConnected.connected,
+                "connected_changed_time": connected_changed,
+                "time_zone": d.locationProperties.timeZone,
+                "firmware": d.firmware,
+                "latitude": d.locationProperties.latitudeLongitude.latitude,
+                "longitude": d.locationProperties.latitudeLongitude.longitude,
+                "parent_device_id": parent_device_id,
+                "parent_channel_num": parent_channel_num,
+                "excess_solar_configured": False,
+                "peak_demand_configured": False,
+                "energy_management_active": "NONE",
+                # Live entries carry the key but list configured managements
+                "energy_managements_configured": [],
+                "energy_managements_active": [],
+                "evse_product": "Emporia EVSE",
+                "evse_model": _EVSE_MODEL,
+                "evse_branding": "EMPORIA",
+                "evse_power_source": "NEMA",
+                "evse_color": "WHITE",
+                "evse_gun_type": "J1772",
+                "power_smart_configuration": None,
+                "power_smart_upgraded": False,
+                "breaker_pin": c.breakerPIN,
+                "partner_schedule_status": "NONE",
+                "vehicle_charging": False,
+                "vehicle_connected": False,
+                "billing_cycle_start_day": d.locationProperties.billingCycleStartDay,
+                "charge_rate_amps": c.chargingRate,
+                "max_charge_rate_amps": c.maxChargingRate,
+                "charger_on": c.chargerOn,
+            })
+        error_list = (
+            [dev_id for dev_id in device_ids if dev_id not in matched_ids]
+            if device_ids is not None
+            else []
+        )
+        return {"success": success_list, "error": error_list}
 
     def set_evse_settings_v1(self, settings: list[dict[str, Any]]) -> dict[str, Any]:
         success_ids = []
@@ -1058,10 +1287,8 @@ class SimulatorState(object):
             matched_ids.add(str(d.deviceGid))
             parent_dev = self.get_device_by_gid(d.parentDeviceGid)
             parent_device_id = parent_dev.manufacturerDeviceId if parent_dev else None
-            parent_channel_num: Any = (
-                int(d.parentChannelNum)
-                if d.parentChannelNum and d.parentChannelNum.isdigit()
-                else d.parentChannelNum
+            parent_channel_num: Any = _parent_channel_num_to_int(
+                parent_dev, d.parentChannelNum
             )
             connected_changed = _format_time(
                 d.deviceConnected.offlineSince or self.customer.createdAt
@@ -1086,6 +1313,7 @@ class SimulatorState(object):
                     "energy_managements_configured": [],
                     "energy_managements_active": [],
                     "outlet_on": d.outlet.outletOn,
+                    "billing_cycle_start_day": d.locationProperties.billingCycleStartDay,
                 }
             )
         error_list = (
@@ -1114,17 +1342,23 @@ class SimulatorState(object):
         if not dev.deviceConnected.connected:
             raise ValueError(f"Device {device_id} is not connected")
         dev.outlet.outletOn = bool(outlet_on)
-        return self.get_status_v1(command_acknowledged=True)
+        # The live API returns command_acknowledged: null on successful settings
+        # updates, so mirror that instead of an explicit True
+        return self.get_status_v1(command_acknowledged=None)
 
     def get_excess_generation_monitors(self) -> dict[str, Any]:
         monitors = []
         unavailable = []
         for d in self.devices:
             if d.model.startswith("VUE"):
-                monitors.append({
-                    "device_id": d.manufacturerDeviceId,
-                    "enabled": True,
-                })
+                if d.unavailable:
+                    # Live reports unavailable monitors as bare device ids
+                    unavailable.append(d.manufacturerDeviceId)
+                else:
+                    monitors.append({
+                        "device_id": d.manufacturerDeviceId,
+                        "enabled": True,
+                    })
         return {
             "monitors": monitors,
             "unavailable_monitors": unavailable,
@@ -1156,6 +1390,183 @@ class SimulatorState(object):
             self.excess_sunset = sunset
         return True
 
+    def get_peak_demand_monitors(self) -> dict[str, Any]:
+        """Return customer-level peak demand monitor status for VUE monitors."""
+        peak_demands = []
+        for d in self.devices:
+            if d.model.startswith("VUE"):
+                config = self.peak_demand_configs.get(d.manufacturerDeviceId)
+                peak_demands.append(
+                    {
+                        "device_id": d.manufacturerDeviceId,
+                        "enabled": bool(config["enabled"]) if config else False,
+                        "demand_goal_kwatts": (
+                            config["demand_goal_kwatts"] if config else None
+                        ),
+                    }
+                )
+        return {"peak_demands": peak_demands}
+
+    def get_peak_demand_config(self, device_id: str) -> dict[str, Any]:
+        """Return the peak demand configuration for one energy monitor."""
+        # Reading config must not mutate state; unknown devices get the
+        # same defaults a fresh monitor would report, without persisting
+        config = self.peak_demand_configs.get(device_id) or {
+            "enabled": False,
+            "demand_goal_kwatts": None,
+            "loads": [],
+        }
+        return {
+            "device_id": device_id,
+            "demand_goal_kwatts": config["demand_goal_kwatts"],
+            "loads": [dict(load) for load in config["loads"]],
+        }
+
+    def set_peak_demand_config(
+        self,
+        device_id: str,
+        enabled: bool,
+        demand_goal_kwatts: Optional[float] = None,
+        loads: Optional[list[dict[str, Any]]] = None,
+    ) -> bool:
+        config = self.peak_demand_configs.setdefault(
+            device_id,
+            {"enabled": False, "demand_goal_kwatts": None, "loads": []},
+        )
+        config["enabled"] = bool(enabled)
+        if demand_goal_kwatts is not None:
+            config["demand_goal_kwatts"] = float(demand_goal_kwatts)
+        if loads is not None:
+            config["loads"] = [dict(load) for load in loads]
+        return True
+
+    def get_chart_usage(
+        self,
+        device_gid: Optional[int],
+        channel: Optional[str],
+        start: Optional[datetime.datetime],
+        end: Optional[datetime.datetime],
+        scale: str,
+        energy_unit: str,
+    ) -> dict[str, Any]:
+        """Build a getChartUsage payload from the configured channel power.
+
+        Each sample carries the energy for one scale interval in the requested
+        energy unit; the simulator holds a flat power value, so every sample
+        repeats it.
+        """
+        if device_gid is None or channel is None:
+            raise ValueError("deviceGid and channel are required")
+        end = end or datetime.datetime.now(datetime.timezone.utc)
+        start = start or end
+        if end < start:
+            raise ValueError("end cannot precede start")
+
+        # The legacy AppAPI uses "1S"/"1MIN" style scales; the V1 API uses the
+        # long names. Accept both.
+        canonical = {
+            "1S": "SECOND",
+            "SECOND": "SECOND",
+            "1MIN": "MINUTE",
+            "MINUTE": "MINUTE",
+            "15MIN": "FIFTEEN_MINUTES",
+            "FIFTEEN_MINUTES": "FIFTEEN_MINUTES",
+            "1H": "HOUR",
+            "HOUR": "HOUR",
+            "1D": "DAY",
+            "DAY": "DAY",
+            "1W": "WEEK",
+            "WEEK": "WEEK",
+            "1MON": "MONTH",
+            "MONTH": "MONTH",
+            "1Y": "YEAR",
+            "YEAR": "YEAR",
+        }.get(scale)
+        if canonical is None:
+            raise ValueError(f"Unsupported chart scale: {scale}")
+        if energy_unit not in ("KilowattHours", "KILOWATT_HOURS"):
+            raise ValueError(f"Energy unit {energy_unit} not yet supported")
+
+        if canonical in ("MONTH", "YEAR"):
+            bin_seconds = _calendar_bin_seconds(start, end, canonical)
+            samples = len(bin_seconds)
+            # Approximate scale length used only for the sample-cap limit
+            unit_seconds = 31_536_000 if canonical == "YEAR" else 2_678_400
+        else:
+            interval = {
+                "SECOND": 1,
+                "MINUTE": 60,
+                "FIFTEEN_MINUTES": 900,
+                "HOUR": 3600,
+                "DAY": 86400,
+                "WEEK": 604800,
+            }[canonical]
+            # Live counts both endpoints (7 days at 1D -> 8 samples)
+            samples = int((end - start).total_seconds() / interval) + 1
+            bin_seconds = [float(interval)] * samples
+            unit_seconds = interval
+
+        limit = _CHART_RANGE_LIMITS_SECONDS.get(canonical)
+        if limit is None:
+            limit = _CHART_SAMPLE_CAP * unit_seconds
+        if samples > _CHART_SAMPLE_CAP or (end - start).total_seconds() > limit:
+            # Mirror the live rejection so oversized ranges 400 instead of
+            # silently truncating
+            raise ValueError(
+                f"requesting {_CHART_SCALE_WORDS[canonical]} data from "
+                f"{_format_time(start)} to {_format_time(end)} is larger than "
+                f"the allowed limit of {_format_iso8601_duration(limit)}"
+            )
+
+        usage_1min = self.usage_dict_1min.get(f"{device_gid}_{channel}")
+        device = self.get_device_by_gid(device_gid)
+        if usage_1min is None or (
+            device is not None and not device.deviceConnected.connected
+        ):
+            # Live returns a full list of null samples for offline devices
+            usage_list: list[Optional[float]] = [None] * samples
+        elif canonical in ("MONTH", "YEAR"):
+            # Stored usage is kWh for one minute; scale each calendar bin
+            # by its clipped length
+            usage_list = [usage_1min * secs / 60 for secs in bin_seconds]
+        else:
+            value = usage_1min * unit_seconds / 60
+            usage_list = [value] * samples
+
+        return {
+            "firstUsageInstant": _format_time(start),
+            "usageList": usage_list,
+        }
+
+    def get_current_month_peak_demand(
+        self, device_gid: Optional[int] = None
+    ) -> dict[str, Any]:
+        """Return a measured 15-minute peak demand snapshot for a monitor."""
+        # Mirror the live shape: {"peakDemand": {"value": ..., "instant": ...}}
+        # Live reports the observed peak per monitor; the simulator holds a
+        # flat per-channel power, so derive the snapshot from the monitor's
+        # mains usage ("1,2,3") to stay consistent with getChartUsage for the
+        # same device. Monitors without seeded usage (including offline ones)
+        # fall back to a fixed value.
+        value = _DEFAULT_PEAK_DEMAND_KW
+        usage_1min = (
+            self.usage_dict_1min.get(f"{device_gid}_1,2,3")
+            if device_gid is not None
+            else None
+        )
+        if usage_1min is not None:
+            # usage_1min is kWh for one minute; with flat power the 15-minute
+            # demand equals the power, so scale to kW
+            value = usage_1min * 60
+        return {
+            "peakDemand": {
+                "value": value,
+                "instant": _format_time(
+                    datetime.datetime.now(datetime.timezone.utc)
+                ),
+            }
+        }
+
     def get_devices_usage(
         self,
         deviceGids: Optional[str],
@@ -1164,7 +1575,7 @@ class SimulatorState(object):
         energyUnit: str,
     ) -> DeviceUsageResponse:
         if scale != "1MIN" or energyUnit != "KilowattHours":
-            raise Exception(
+            raise ValueError(
                 f"Scale {scale} or energyUnit {energyUnit} not yet supported"
             )
         deviceListUsage = DeviceListUsage(
@@ -1185,48 +1596,56 @@ class SimulatorState(object):
                 and device.parentChannelNum == parentChannelNum
             ):
                 device_usage = DeviceUsage(deviceGid=device.deviceGid, channelUsages=[])
+                # Live reports usage/percentage as null for offline devices
+                # (they stop reporting entirely rather than reporting zero)
+                offline = not device.deviceConnected.connected
                 channel_usages: list[ChannelUsage] = []
                 for channel in device.channels:
-                    usage = self.usage_dict_1min.get(
+                    usage = None if offline else self.usage_dict_1min.get(
                         f"{device.deviceGid}_{channel.channelNum}", 0.0
                     )
                     channel_usages.append(
                         ChannelUsage(
                             name=channel.name or "Main",
-                            percentage=0.0,
+                            percentage=None if offline else 0.0,
                             usage=usage,
                             deviceGid=device.deviceGid,
                             channelNum=channel.channelNum,
-                            nestedDevices=self.build_tree(
+                            # Live offline devices report empty nestedDevices
+                            nestedDevices=[]
+                            if offline
+                            else self.build_tree(
                                 device.deviceGid, channel.channelNum
                             ),
                         )
                     )
                 for sub_device in device.devices:
                     for channel in sub_device.channels:
-                        usage = self.usage_dict_1min.get(
+                        usage = None if offline else self.usage_dict_1min.get(
                             f"{sub_device.deviceGid}_{channel.channelNum}", 0.0
                         )
                         channel_usages.append(
                             ChannelUsage(
                                 name=channel.name or "Main",
-                                percentage=0.0,
+                                percentage=None if offline else 0.0,
                                 usage=usage,
                                 deviceGid=sub_device.deviceGid,
                                 channelNum=channel.channelNum,
-                                nestedDevices=self.build_tree(
+                                nestedDevices=[]
+                                if offline
+                                else self.build_tree(
                                     sub_device.deviceGid, channel.channelNum
                                 ),
                             )
                         )
                 if len(channel_usages) > 1:
-                    balance_usage = self.usage_dict_1min.get(
+                    balance_usage = None if offline else self.usage_dict_1min.get(
                         f"{device.deviceGid}_Balance", 0.0
                     )
                     channel_usages.append(
                         ChannelUsage(
                             name="Balance",
-                            percentage=0.0,
+                            percentage=None if offline else 0.0,
                             usage=balance_usage,
                             deviceGid=device.deviceGid,
                             channelNum="Balance",
@@ -1248,6 +1667,24 @@ class SimulatorState(object):
                 device.locationProperties.deviceGid = device.deviceGid
                 device.locationProperties.deviceName = device_name
 
+    @staticmethod
+    def _default_location_information(
+        num_electric_cars: str = "0",
+    ) -> SimulatorLocationInformation:
+        """Location info live carries on monitors/most plugs (no vehicle keys).
+
+        EVSEs add primaryVehicle/primaryVehicleBrand; a few plugs and offline
+        devices report locationInformation as null instead.
+        """
+        return SimulatorLocationInformation(
+            airConditioning="true",
+            heatSource="electricFurnace",
+            locationSqFt="2000",
+            numElectricCars=num_electric_cars,
+            locationType="houseMultiLevel",
+            numPeople="4",
+        )
+
     def add_outlet(
         self,
         gid: int,
@@ -1255,6 +1692,7 @@ class SimulatorState(object):
         on: bool = True,
         parentDeviceGid: Optional[int] = None,
         parentChannelNum: Optional[str] = None,
+        offline: bool = False,
     ) -> SimulatorOutlet:
         for device in self.devices:
             if device.deviceGid == gid:
@@ -1272,8 +1710,17 @@ class SimulatorState(object):
             outlet=outlet,
             evCharger=None,
             battery=None,
+            # Live status reports offline_since as null for online devices and
+            # a timestamp for offline ones; seeding one offline plug exercises
+            # both branches realistically
             deviceConnected=SimulatorDeviceConnected(
-                deviceGid=gid, connected=True, offlineSince=None
+                deviceGid=gid,
+                connected=not offline,
+                offlineSince=(
+                    datetime.datetime(2026, 12, 1, 12, 0, tzinfo=datetime.timezone.utc)
+                    if offline
+                    else None
+                ),
             ),
             devices=[],
             channels=[
@@ -1284,6 +1731,7 @@ class SimulatorState(object):
                     channelMultiplier=1.0,
                     channelTypeGid=23,
                     type="FiftyAmp",
+                    channelId="Mains",
                 )
             ],
         )
@@ -1291,6 +1739,11 @@ class SimulatorState(object):
         outlet_device.locationProperties.deviceGid = gid
         outlet_device.locationProperties.deviceName = name
         outlet_device.locationProperties.displayName = name
+        # Live carries locationInformation on online plugs but reports null
+        # for offline ones; seed the dict only when the plug is online.
+        outlet_device.locationProperties.locationInformation = (
+            None if offline else self._default_location_information()
+        )
         self.devices.append(outlet_device)
         return outlet
 
@@ -1341,6 +1794,7 @@ class SimulatorState(object):
                     channelMultiplier=1.0,
                     channelTypeGid=25,
                     type="FiftyAmp",
+                    channelId="Mains",
                 )
             ],
         )
@@ -1348,6 +1802,20 @@ class SimulatorState(object):
         charger_device.locationProperties.deviceGid = gid
         charger_device.locationProperties.deviceName = name
         charger_device.locationProperties.displayName = name
+        # Live legacy payloads carry locationInformation (incl. the primary
+        # vehicle brand) on EVSE entries only
+        charger_device.locationProperties.locationInformation = (
+            SimulatorLocationInformation(
+                airConditioning="true",
+                heatSource="electricFurnace",
+                locationSqFt="2000",
+                numElectricCars="1",
+                locationType="houseMultiLevel",
+                numPeople="4",
+                primaryVehicle="Model 3",
+                primaryVehicleBrand="TESLA",
+            )
+        )
         self.devices.append(charger_device)
         return charger
 
@@ -1358,12 +1826,14 @@ class SimulatorState(object):
         channelCount: int = 8,
         parentDeviceGid: Optional[int] = None,
         parentChannelNum: Optional[str] = None,
+        unavailable: bool = False,
     ) -> SimulatorDevice:
         for device in self.devices:
             if device.deviceGid == gid:
                 raise Exception(f"Device gid {gid} already exists")
         vue = SimulatorDevice(
             deviceGid=gid,
+            unavailable=unavailable,
             manufacturerDeviceId=(
                 "A2112A04B4AC67B2B548201"
                 if gid == 1000
@@ -1377,8 +1847,16 @@ class SimulatorState(object):
             outlet=None,
             evCharger=None,
             battery=None,
+            # Live reports unavailable monitors as offline with an
+            # offlineSince timestamp; online monitors carry connected=true.
             deviceConnected=SimulatorDeviceConnected(
-                deviceGid=gid, connected=True, offlineSince=None
+                deviceGid=gid,
+                connected=not unavailable,
+                offlineSince=(
+                    datetime.datetime(2026, 11, 15, 9, 30, tzinfo=datetime.timezone.utc)
+                    if unavailable
+                    else None
+                ),
             ),
             devices=[],
             channels=[],
@@ -1391,6 +1869,7 @@ class SimulatorState(object):
                 channelMultiplier=1.0,
                 channelTypeGid=None,
                 type="Main",
+                channelId="Mains",
             )
         )
         if channelCount > 0:
@@ -1411,11 +1890,19 @@ class SimulatorState(object):
                         channelMultiplier=1.0,
                         channelTypeGid=18,
                         type="FiftyAmp",
+                        channelId=f"Branch_{i}",
                     )
                 )
         vue.locationProperties.deviceGid = gid
         vue.locationProperties.deviceName = name
         vue.locationProperties.displayName = name
+        # Live monitors carry locationInformation (no vehicle keys) and the
+        # literal string "None" for combinedVue, which the library maps to
+        # False via _parse_combined_vue (not a truthy bool).
+        vue.locationProperties.locationInformation = (
+            self._default_location_information()
+        )
+        vue.combinedVue = "None"
         self.devices.append(vue)
         return vue
 

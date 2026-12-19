@@ -8,8 +8,8 @@ import pytest
 import requests
 from fastapi.testclient import TestClient
 
-from pyemvue.enums import Unit
-from pyemvue.device import ChargerDevice, OutletDevice, VueDevice
+from pyemvue.enums import Scale, Unit
+from pyemvue.device import ChargerDevice, OutletDevice, VueDevice, VueDeviceChannel
 from pyemvue.pyemvue import PyEmVue
 from simulator.main import app, state as simulator_state
 
@@ -59,7 +59,7 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
 ) -> None:
     """Validate get_devices_v1 retrieves multi-device topology, builds tree hierarchy, and parses CT data."""
     devices = simulated_vue.get_devices_v1()
-    assert len(devices) == 6
+    assert len(devices) == 7  # Vue + unavailable Vue + 4 plugs + EV charger
 
     dev_by_gid = {d.device_gid: d for d in devices}
     home = dev_by_gid[1000]
@@ -98,6 +98,9 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
     assert evse.parent_channel_num == "1,2,3"
     assert evse.parent_channel_id == "Mains"
 
+    # Connectivity (connected/offline_since) lives on the status endpoint,
+    # not the device list, so it is asserted in the status fidelity test.
+
     # Verify channel pruning capabilities on Vue 1000
     channels_by_id = {ch.channel_id: ch for ch in home.channels}
     assert channels_by_id["Mains"].has_data is True
@@ -108,27 +111,30 @@ def test_simulator_v1_get_devices_hierarchy_and_pruning(
     active_branches = [
         channels_by_id[f"Branch_{i}"] for i in range(1, 9) if channels_by_id[f"Branch_{i}"].has_data
     ]
-    empty_branches = [
-        channels_by_id[f"Branch_{i}"] for i in range(9, 17) if not channels_by_id[f"Branch_{i}"].has_data
-    ]
     assert len(active_branches) == 8
-    assert len(empty_branches) == 8
+    # Live only exposes branches for CTs configured on the monitor, so a
+    # monitor with 8 CTs has no Branch_9+ padding channels
+    assert "Branch_9" not in channels_by_id
+    assert "Branch_16" not in channels_by_id
 
-    # Verify EVSE device representation
+    # Verify EVSE device representation. Live V1 device entries carry no
+    # nested evCharger object and no rate/status fields, so the library
+    # falls back to its flat-entry defaults (charger_on True, 48A cap);
+    # real rates live on the status and /v1/devices/evses endpoints
     assert evse.device_type == "EV_CHARGER"
     assert evse.ev_charger is not None
     assert isinstance(evse.ev_charger, ChargerDevice)
     assert evse.ev_charger.category == "EVSE"
     assert evse.ev_charger.charger_on is True
-    assert evse.ev_charger.max_charging_rate == 40
+    assert evse.ev_charger.max_charging_rate == 48
 
 
 def test_simulator_v1_get_channels_topology(simulated_vue: PyEmVue) -> None:
     """Validate get_channels queries V1 channel topology with nested devices."""
     channel_devices = simulated_vue.get_channels()
-    assert len(channel_devices) == 1
+    assert len(channel_devices) == 2  # Home monitor + unavailable Garage monitor
 
-    root_dev = channel_devices[0]
+    root_dev = next(dev for dev in channel_devices if dev.device_gid == 1000)
     assert root_dev.device_gid == 1000
 
     channels_by_id = {ch.channel_id: ch for ch in root_dev.channels}
@@ -158,9 +164,13 @@ def test_simulator_v1_get_sites(simulated_vue: PyEmVue) -> None:
     assert site.time_zone == "America/New_York"
     assert site.latitude == pytest.approx(40.0)
     assert site.longitude == pytest.approx(-74.0)
-    assert len(site.device_ids) == 6
+    assert len(site.device_ids) == 7
     assert site.service_address is not None
     assert site.service_address["city"] == "Denver"
+    # Live sites entries carry net metering + buyback rate; only `timezone`
+    # (no time_zone) for the zone key
+    assert site.net_metering == "NET_METERING"
+    assert site.buyback_rate_cents_per_kwh == pytest.approx(4.2)
 
 
 def test_simulator_v1_usages_power_and_split_phase_voltage(
@@ -233,7 +243,7 @@ def test_simulator_v1_devices_status_dual_schema_and_bearer_auth(
         "/v1/customers/devices/status", headers={"Authorization": "InvalidTokenFormat"}
     )
     assert bad_resp.status_code == 401
-    assert "Invalid Bearer token" in bad_resp.json()["message"]
+    assert "Invalid Bearer token" in bad_resp.json()["error_message"]
 
 
 def test_simulator_v1_evse_control_26_metrics(simulated_vue: PyEmVue) -> None:
@@ -241,8 +251,9 @@ def test_simulator_v1_evse_control_26_metrics(simulated_vue: PyEmVue) -> None:
     status = simulated_vue.get_evse_control("1005")
     assert status is not None
 
-    # Verify all 26 telemetry metrics
-    assert status.device_id == "D2112A04B4AC6C4523421"
+    # Verify all 26 telemetry metrics. The live payload has no device_id key;
+    # the library backfills it from the request parameter.
+    assert status.device_id == "1005"
     assert status.session_active is True
     assert status.energy_delivered == pytest.approx(12.35)
     assert status.cost == pytest.approx(1.48)
@@ -254,7 +265,8 @@ def test_simulator_v1_evse_control_26_metrics(simulated_vue: PyEmVue) -> None:
     assert status.fault_code is None
     assert status.charger_status == "CHARGING"
     assert status.button_action == "MANAGE"
-    assert status.subtext_type is None
+    # Live reports subtext_type under status while excess solar is engaged
+    assert status.subtext_type == "EXCESS_SOLAR"
     assert status.subtext_parameters == ["2026-11-01T20:00:00Z"]
     assert status.button_behavior == "OVERRIDE_EXCESS_SOLAR"
     assert status.charging_rate_controller == "EXCESS_SOLAR"
@@ -328,12 +340,16 @@ def test_simulator_v1_excess_solar_discovery_and_configuration(
     simulated_vue: PyEmVue,
 ) -> None:
     """Validate excess generation monitors discovery and dynamic load configuration."""
-    # 1. Discover monitors with solar generation CTs
+    # 1. Discover monitors with solar generation CTs; the seeded Garage
+    # monitor is reported unavailable (bare device id, like the live account)
     eg_monitors = simulated_vue.get_excess_generation_monitors()
     assert eg_monitors is not None
     assert len(eg_monitors.monitors) == 1
     assert eg_monitors.monitors[0].device_id == "A2112A04B4AC67B2B548201"
     assert eg_monitors.monitors[0].enabled is True
+    assert eg_monitors.unavailable_monitors == [
+        simulator_state.get_device_by_gid(1006).manufacturerDeviceId
+    ]
 
     # 2. Query initial excess solar configuration
     config = simulated_vue.get_excess_generation("A2112A04B4AC67B2B548201")
@@ -399,7 +415,9 @@ def test_simulator_v1_set_outlet_state_online_toggle(
     acknowledged, outlets = simulated_vue.set_outlet_state(
         "B0000C89109103c1001", enabled=False
     )
-    assert acknowledged is True
+    # The live API returns command_acknowledged: null on success and the
+    # library passes it through as given, so the simulator must not claim True
+    assert acknowledged is None
     outlets_by_id = {o.device_id: o for o in outlets}
     assert outlets_by_id["B0000C89109103c1001"].outlet_on is False
     assert outlets_by_id["B0000C89109103c1001"].connected is True
@@ -411,7 +429,7 @@ def test_simulator_v1_set_outlet_state_online_toggle(
     acknowledged_on, outlets_on = simulated_vue.set_outlet_state(
         "B0000C89109103c1001", enabled=True
     )
-    assert acknowledged_on is True
+    assert acknowledged_on is None
     assert {o.device_id: o for o in outlets_on}["B0000C89109103c1001"].outlet_on is True
 
 
@@ -462,3 +480,300 @@ def test_simulator_v1_device_settings_validation_errors() -> None:
         },
     )
     assert non_outlet_resp.status_code == 400
+
+
+def test_simulator_v1_peak_demand_config_routes(
+    simulated_vue: PyEmVue,
+) -> None:
+    """Validate peak demand monitor list and per-monitor config GET/POST round trip."""
+    client = TestClient(app)
+
+    # Customer-level monitor list reflects the VUE monitors' stored configs
+    # (the Garage monitor is listed too; the unavailable flag only affects
+    # the excess-generation endpoints)
+    monitors = simulated_vue.get_peak_demand_monitors()
+    assert monitors is not None
+    vue_serial = simulator_state.get_device_by_gid(1000).manufacturerDeviceId
+    garage_serial = simulator_state.get_device_by_gid(1006).manufacturerDeviceId
+    assert monitors["peak_demands"] == [
+        {
+            "device_id": vue_serial,
+            "enabled": False,
+            "demand_goal_kwatts": 9.0,
+        },
+        {
+            "device_id": garage_serial,
+            "enabled": False,
+            "demand_goal_kwatts": 6.0,
+        },
+    ]
+
+    # Unknown monitor falls back to a disabled default config. The live
+    # per-monitor config payload carries no "enabled" key; enablement is
+    # reported through the customer-level list.
+    cfg_resp = client.get(
+        "/customers/energy-monitor/peak-demand",
+        params={"device_id": "UNKNOWN_MONITOR"},
+    )
+    assert cfg_resp.status_code == 200
+    assert cfg_resp.json() == {
+        "device_id": "UNKNOWN_MONITOR",
+        "demand_goal_kwatts": None,
+        "loads": [],
+    }
+
+    # POST updates the config and it reads back through both routes
+    ok = simulated_vue.set_peak_demand_config(
+        device_id="UNKNOWN_MONITOR",
+        enabled=True,
+        demand_goal_kwatts=11.25,
+        loads=[{"load_gid": 1005, "enabled": True}],
+    )
+    assert ok is True
+
+    cfg = simulated_vue.get_peak_demand_config("UNKNOWN_MONITOR")
+    assert cfg is not None
+    assert cfg.device_id == "UNKNOWN_MONITOR"
+    # The config payload has no "enabled" key, so the parser keeps its default
+    assert cfg.enabled is False
+    assert cfg.demand_goal_kwatts == pytest.approx(11.25)
+    assert len(cfg.loads) == 1
+    assert cfg.loads[0].load_gid == 1005
+    assert cfg.loads[0].enabled is True
+
+
+def test_simulator_v1_app_api_method_dispatch(simulated_vue: PyEmVue) -> None:
+    """Validate /AppAPI dispatches on apiMethod for peak demand and chart usage."""
+    # getCurrentMonthPeakDemand returns the nested peakDemand payload. The
+    # value is derived from the monitor's mains usage (85A * 240V = 20.4 kW).
+    peak = simulated_vue.get_current_month_peak_demand(1000)
+    assert peak is not None
+    assert peak.device_gid == 1000
+    assert peak.peak_demand_kw == pytest.approx(20.4)
+    assert peak.peak_timestamp is not None
+
+    # getChartUsage returns one sample per scale interval for the channel.
+    # The monitor's mains channel is seeded at 85A * 240V at module load.
+    end = datetime.datetime(2026, 1, 1, 0, 1, tzinfo=datetime.timezone.utc)
+    start = end - datetime.timedelta(minutes=1)
+    usage, instant = simulated_vue.get_chart_usage(
+        VueDeviceChannel(gid=1000, channelNum="1,2,3"),
+        start=start,
+        end=end,
+        scale=Scale.SECOND.value,
+        unit=Unit.KWH.value,
+    )
+    # 60 seconds at SECOND scale yields 61 samples; mains draws 85A * 240V
+    assert len(usage) == 61
+    assert instant == start
+    expected_per_second = (85 * 240 / 60000) / 60
+    assert usage[0] == pytest.approx(expected_per_second)
+
+    # Default dispatch still serves device list usages
+    usages = simulated_vue.get_device_list_usage(
+        "1000", instant=start, scale=Scale.MINUTE.value
+    )
+    assert 1000 in usages
+
+
+def test_simulator_chart_scales_limits_and_offline() -> None:
+    """Validate chart scale vocabulary, live-style range limits, and offline nulls."""
+    client = TestClient(app)
+
+    def chart(**params: str):
+        params.setdefault("apiMethod", "getChartUsage")
+        params.setdefault("deviceGid", "1000")
+        params.setdefault("channel", "1,2,3")
+        return client.get("/AppAPI", params=params)
+
+    # Live supports day/week scales with inclusive endpoint counting
+    # (7 days at 1D -> 8 samples)
+    end = datetime.datetime(2026, 1, 8, tzinfo=datetime.timezone.utc)
+    start = end - datetime.timedelta(days=7)
+    resp = chart(start=start.isoformat(), end=end.isoformat(), scale="1D")
+    assert resp.status_code == 200
+    assert len(resp.json()["usageList"]) == 8
+
+    # Month bins follow calendar months, clipped to the requested range
+    start = datetime.datetime(2026, 1, 10, tzinfo=datetime.timezone.utc)
+    end = start + datetime.timedelta(days=30)
+    resp = chart(start=start.isoformat(), end=end.isoformat(), scale="1MON")
+    assert resp.status_code == 200
+    usage_list = resp.json()["usageList"]
+    # Jan 10-31 (22 days) then Feb 1-9 (8 days)
+    assert len(usage_list) == 2
+    assert usage_list[0] / usage_list[1] == pytest.approx(22 / 8)
+
+    # Live rejects ranges past the per-scale limit instead of truncating
+    start = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    end = start + datetime.timedelta(hours=2)
+    assert chart(start=start.isoformat(), end=end.isoformat(), scale="1S").status_code == 400
+
+    # Unknown scales remain a client error, not a 500
+    assert chart(
+        start=start.isoformat(), end=end.isoformat(), scale="10S"
+    ).status_code == 400
+
+    # Offline devices get a full list of null samples (plug3, offline)
+    resp = chart(
+        deviceGid="1003",
+        start=start.isoformat(),
+        end=(start + datetime.timedelta(minutes=2)).isoformat(),
+        scale="1MIN",
+    )
+    assert resp.status_code == 200
+    usage_list = resp.json()["usageList"]
+    assert len(usage_list) == 3
+    assert all(value is None for value in usage_list)
+
+
+def test_simulator_offline_devices_report_null_usages() -> None:
+    """Offline devices report null usage across legacy tree, V1 usages, and channels."""
+    client = TestClient(app)
+
+    # Legacy usage tree: the offline plug reports usage/percentage null
+    resp = client.get("/AppAPI", params={"scale": "1MIN"})
+    assert resp.status_code == 200
+    devices = resp.json()["deviceListUsages"]["devices"]
+    home = next(d for d in devices if d["deviceGid"] == 1000)
+    branch_4 = next(c for c in home["channelUsages"] if c["channelNum"] == "4")
+    plug3 = next(d for d in branch_4["nestedDevices"] if d["deviceGid"] == 1003)
+    assert plug3["channelUsages"][0]["usage"] is None
+    assert plug3["channelUsages"][0]["percentage"] is None
+    branch_1 = next(c for c in home["channelUsages"] if c["channelNum"] == "1")
+    plug1 = next(d for d in branch_1["nestedDevices"] if d["deviceGid"] == 1001)
+    assert plug1["channelUsages"][0]["usage"] is not None
+
+    # V1 usages: an offline monitor reports a single null Mains channel
+    resp = client.get(
+        "/v1/customers/devices/usages", params={"device_gids": "1006"}
+    )
+    assert resp.status_code == 200
+    reading = resp.json()["device_usages"][0]
+    assert len(reading["channel_usages"]) == 1
+    mains = reading["channel_usages"][0]
+    assert mains["channel_id"] == "Mains"
+    assert mains["usage"] is None
+    assert mains["percentage"] == 0.0
+
+    # Devices list: the Garage monitor (0 configured CTs) has no branch channels
+    resp = client.get("/v1/customers/devices")
+    garage = next(
+        d for d in resp.json()["devices"] if d["device_gid"] == 1006
+    )
+    assert not any(
+        ch["channel_id"].startswith("Branch_") for ch in garage["channels"]
+    )
+
+
+def test_simulator_peak_demand_get_does_not_persist_defaults() -> None:
+    """A GET for an unknown device must not insert a config entry."""
+    client = TestClient(app)
+    resp = client.get(
+        "/v1/customers/energy-monitor/peak-demand",
+        params={"device_id": "UNKNOWN_SERIAL_123"},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "device_id": "UNKNOWN_SERIAL_123",
+        "demand_goal_kwatts": None,
+        "loads": [],
+    }
+    assert "UNKNOWN_SERIAL_123" not in simulator_state.peak_demand_configs
+
+
+def test_simulator_v1_status_and_device_list_fidelity_fields(
+    simulated_vue: PyEmVue,
+) -> None:
+    """Validate status and device list carry the fields the live API returns."""
+    client = TestClient(app)
+
+    status = client.get("/v1/customers/devices/status").json()
+    # 1006 is seeded as an unavailable (offline) monitor; the V1 monitors
+    # list reports offline_since as ISO 8601 for offline devices
+    assert status["monitors"] == [
+        {
+            "device_id": "A2112A04B4AC67B2B548201",
+            "device_gid": 1000,
+            "connected": True,
+            "offline_since": None,
+        },
+        {
+            "device_id": simulator_state.get_device_by_gid(1006).manufacturerDeviceId,
+            "device_gid": 1006,
+            "connected": False,
+            "offline_since": "2026-11-15T09:30:00Z",
+        },
+    ]
+    # Offline connectivity is reported on the status endpoint: plug3 is
+    # seeded offline (ISO offline_since in the outlets list, prose form in
+    # devices_connected), while online devices report connected=true.
+    outlets_by_gid = {o["device_gid"]: o for o in status["outlets"]}
+    assert outlets_by_gid[1003]["connected"] is False
+    assert outlets_by_gid[1003]["offline_since"] == "2026-12-01T12:00:00Z"
+    assert outlets_by_gid[1001]["connected"] is True
+    assert outlets_by_gid[1001]["offline_since"] is None
+    devices_connected_by_gid = {
+        dc["device_gid"]: dc for dc in status["devices_connected"]
+    }
+    assert devices_connected_by_gid[1003]["connected"] is False
+    assert devices_connected_by_gid[1003]["offline_since"] == (
+        "since Dec 1, 2026, 7:00 AM"
+    )
+    assert devices_connected_by_gid[1006]["connected"] is False
+    assert devices_connected_by_gid[1000]["connected"] is True
+    # Live V1 status is snake_case only; no camelCase aliases or legacy keys
+    assert "evChargers" not in status
+    assert "devicesConnected" not in status
+    evse = status["evses"][0]
+    assert "chargerOn" not in evse
+    assert "chargingRate" not in evse
+    assert evse["temperature_derated"] is False
+    assert evse["active_energy_managements"] == []
+    assert evse["overridden_energy_managements"] == []
+    assert evse["next_scheduled_event"] is None
+    assert evse["override"] is None
+    outlet = status["outlets"][0]
+    assert outlet["active_energy_managements"] == []
+    assert outlet["override"] is None
+    assert status["thermostats"] == []
+    assert status["appliances"] == []
+    assert status["vehicles"] == []
+
+    # The V1 device list carries device_type; the legacy /customers/devices
+    # route returns the older model shape without it
+    devices = client.get("/v1/customers/devices").json()["devices"]
+    by_type = {d["device_type"]: d for d in devices}
+    plug = by_type["OUTLET"]
+    assert plug["disabled_since"] is None
+    assert plug["generation_only"] is False
+    monitor = by_type["MONITOR"]
+    assert monitor["combined_vue"] == "NONE"
+    assert monitor["primary_vue_device_id"] is None
+    assert monitor["utility_rate_gid"] is None
+    assert monitor["utility_rate_mods"] is None
+    # Live accounts with net metering + buyback rate report both on devices
+    assert monitor["buyback_rate_cents_per_kwh"] == pytest.approx(4.2)
+    assert monitor["net_metering"] == "NET_METERING"
+    evse_item = by_type["EV_CHARGER"]
+    assert evse_item["primary_vehicle_brand"] == "TESLA"
+    assert evse_item["evse_model"] == "Classic"
+    assert evse_item["evse_branding"] == "EMPORIA"
+    assert evse_item["evse_power_source"] == "NEMA"
+    assert evse_item["evse_color"] == "WHITE"
+    assert evse_item["evse_gun_type"] == "J1772"
+    assert evse_item["power_smart_upgraded"] is False
+    assert evse_item["invite2charge_code"] is None
+    assert evse_item["power_smart_monitor_device_id"] is None
+
+    # Library-level parsing picks up the EVSE and plug V1 fields
+    devices_v1 = simulated_vue.get_devices_v1()
+    evse_dev = next(d for d in devices_v1 if d.device_type == "EV_CHARGER")
+    assert evse_dev.ev_charger is not None
+    assert evse_dev.ev_charger.evse_model == "Classic"
+    assert evse_dev.ev_charger.evse_gun_type == "J1772"
+    assert evse_dev.ev_charger.breaker_pin == "0000"
+    plug_dev = next(d for d in devices_v1 if d.device_type == "OUTLET")
+    assert plug_dev.outlet is not None
+    assert plug_dev.outlet.generation_only is False
+    assert plug_dev.outlet.disabled_since is None

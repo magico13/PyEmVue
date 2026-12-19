@@ -24,6 +24,20 @@ Authorization uses the same Cognito id token as the legacy api, but is sent as a
 
 Naming differs from the legacy api: fields are `snake_case`, hardware is identified by a string `device_id` (the serial) in addition to the integer `device_gid`, and enum values are upper case. Example values below are placeholders.
 
+## Error responses
+
+Error responses use an envelope rather than a message field:
+
+```json
+{
+    "error_code": "OTHER",
+    "error_message": "Device B0000B0204XXXXXXXXXX is not connected",
+    "user_message": null
+}
+```
+
+`error_code` is `OTHER` for the client errors observed so far (bad command targets, malformed authorization); `user_message` is `null` unless Emporia provides a customer-facing message.
+
 ## Units and scales
 
 `/v1/customers/devices/usages` and `/v1/customers/devices/usage-timeseries` take upper-case names, unlike `/AppAPI`:
@@ -230,7 +244,7 @@ GET `/customers/devices/usages?device_gids=1234,2345&instant=2026-01-01T12:00:00
 
 `device_gids` is a comma-separated list. See [Units and scales](#units-and-scales) for accepted values.
 
-Note: the `/v1/customers/devices` response includes vehicle entries with `device_gid: 0`. The usages endpoint rejects gid 0 with HTTP 403, so filter out non-positive gids before batching.
+Note: the `/v1/customers/devices` response may include vehicle entries (from the discontinued SmartCar integration — see the deprecation note at the top of the Legacy API section) with `device_gid: 0`. The usages endpoint rejects gid 0 with HTTP 403, so filter out non-positive gids before batching.
 
 ### Response
 
@@ -417,7 +431,12 @@ PUT `/customers/devices/settings`
 }
 ```
 
-This is the endpoint the Emporia web app uses. Unlike the legacy `PUT /devices/outlet`, the API rejects commands for plugs that are not connected (`400` with `"Device ... is not connected"`). The response is a full status snapshot (same shape as `GET /customers/devices/status`), so the new plug state comes back directly.
+This is the endpoint the Emporia web app uses. Unlike the legacy `PUT /devices/outlet`, the API rejects commands for plugs that are not connected (`400` with an error envelope, see below). The response is a full status snapshot (same shape as `GET /customers/devices/status`), so the new plug state comes back directly.
+
+Two caveats observed against the live API:
+
+* `command_acknowledged` is `null` in the snapshot even for successful commands; it is not an error indicator. `pyemvue`'s `set_outlet_state` returns it as given (`true`/`false`/`null`) — rely on the returned `outlets` snapshot (or a follow-up status read) to confirm the new state instead.
+* The snapshot is eventually consistent and can briefly lag the command. When scripting a change followed by a read, allow at least a second before re-reading state (EVSE control has a similar propagation delay).
 
 The endpoint is polymorphic: `device_type` also accepts `EV_CHARGER` (with `charger_on` and optional `charging_rate`), `BATTERY`, and `THERMOSTAT` payloads.
 
@@ -502,6 +521,17 @@ Opens a Server-Sent Events (`Accept: text/event-stream`) stream using Bearer tok
 > [!NOTE]
 > The V1 API (previous section) is the preferred interface; these legacy endpoints are kept for backward compatibility.
 
+> [!WARNING]
+> **Vehicle endpoints are deprecated.** Emporia discontinued its SmartCar EV
+> integration in February 2024 (app version 3.8.0). `GET /customers/vehicles`
+> and `GET /vehicles/v2/settings?vehicleGid=...` only return data for vehicles
+> added to the Emporia app before February 6, 2024, and vehicle status
+> typically reports `"status": "Unavailable"` with no `settings` payload.
+> `pyemvue`'s `get_vehicles()` / `get_vehicle_status()` are kept for backward
+> compatibility only and are not actively supported going forward. Emporia EV
+> chargers are unaffected and do not require this integration. See
+> [Emporia's developer access article](https://help.emporiaenergy.com/en/articles/13297125-developer-access-future-integrations).
+
 Root url for the api server is `https://api.emporiaenergy.com`
 
 Authorization is provided through "authtoken" key in the header, not by a standard bearer token. The authtoken and corresponding refresh and id tokens are gotten from authenticating with AWS, currently done through the [pycognito](https://github.com/pvizeli/pycognito) library in this library.
@@ -544,7 +574,6 @@ GET `/customers/devices`
             "locationProperties": {
                 "deviceGid": 2345,
                 "deviceName": "MyHome",
-                "zipCode": "12345",
                 "timeZone": "America/New_York",
                 "billingCycleStartDay": 15,
                 "usageCentPerKwHour": 15.0,
@@ -555,9 +584,7 @@ GET `/customers/devices`
                     "locationSqFt": "1200",
                     "numElectricCars": "1",
                     "locationType": "houseMultiLevel",
-                    "numPeople": "2",
-                    "swimmingPool": "false",
-                    "hotTub": "false"
+                    "numPeople": "2"
                 },
                 "latitudeLongitude": null
             },
@@ -581,7 +608,6 @@ GET `/customers/devices`
             "locationProperties": {
                 "deviceGid": 3456,
                 "deviceName": "myplug",
-                "zipCode": "12345",
                 "timeZone": "America/New_York",
                 "billingCycleStartDay": 15,
                 "usageCentPerKwHour": 15.0,
@@ -621,7 +647,6 @@ GET `/devices/{deviceGid}/locationProperties`
 {
     "deviceGid": 1234,
     "deviceName": "Home",
-    "zipCode": "54321",
     "timeZone": "America/New_York",
     "billingCycleStartDay": 15,
     "usageCentPerKwHour": 15.0,
@@ -632,9 +657,7 @@ GET `/devices/{deviceGid}/locationProperties`
         "locationSqFt": "1200",
         "numElectricCars": "1",
         "locationType": "houseMultiLevel",
-        "numPeople": "2",
-        "swimmingPool": "false",
-        "hotTub": "false"
+        "numPeople": "2"
     },
     "latitudeLongitude": null
 }

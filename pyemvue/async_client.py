@@ -187,12 +187,15 @@ class AsyncPyEmVue:
 
     async def set_outlet_state(
         self, device_id: str, enabled: bool
-    ) -> tuple[bool, list[OutletDevice]]:
+    ) -> tuple[Optional[bool], list[OutletDevice]]:
         """Turns a smart plug on or off through the V1 device settings endpoint.
 
         Unlike the legacy update_outlet, the API rejects commands for plugs
         that are not connected. Returns (acknowledged, outlets) from the
-        status snapshot included in the response.
+        status snapshot included in the response. `acknowledged` is the raw
+        `command_acknowledged` value (true/false/None) as given by the API;
+        the live API currently reports null even on success, so treat the
+        `outlets` snapshot - not this flag - as the source of truth.
         """
         data = cast(
             dict[str, Any],
@@ -210,7 +213,7 @@ class AsyncPyEmVue:
             OutletDevice().from_json_dictionary(item)
             for item in (data.get("outlets") or [])
         ]
-        return bool(data.get("command_acknowledged")), outlets
+        return data.get("command_acknowledged"), outlets
 
     async def get_device_list_usage_v1(
         self,

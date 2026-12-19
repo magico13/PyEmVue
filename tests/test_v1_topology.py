@@ -461,3 +461,17 @@ def test_v1_evse_device_model_parsing_and_fallback_naming() -> None:
     assert dev4.ev_charger is not None
     assert dev4.ev_charger.charger_on is True
     assert dev4.ev_charger.status == "STANDBY"
+
+
+def test_combined_vue_string_parsing() -> None:
+    """combinedVue arrives as a string ("NONE"/"None"/null); only real ids are truthy."""
+    unset_values = ["NONE", "None", "none", "", "false", None]
+    for value in unset_values:
+        snake = VueDevice().from_json_dictionary({"combined_vue": value})
+        camel = VueDevice().from_json_dictionary({"combinedVue": value})
+        assert snake.combined_vue is False, value
+        assert camel.combined_vue is False, value
+
+    # A genuine combined device reports the other Vue's id
+    combined = VueDevice().from_json_dictionary({"combinedVue": "A2112A04B4AC67B2B000001"})
+    assert combined.combined_vue is True

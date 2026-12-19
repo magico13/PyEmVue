@@ -113,6 +113,31 @@ print("now:", updated.outlet_on)
 
 `get_devices_status()` returns `OutletDevice` and `ChargerDevice` objects without device names; join on `device_gid`/`device_id` with the results of `get_devices_v1()` if you need friendly names.
 
+One intentional fidelity difference: the live API's write responses are eventually consistent, so a plug or EVSE change can take a second or two to show up in a follow-up read. The simulator applies state changes immediately, so simulator tests can re-read without waiting. Code that scripts live write/read cycles should still allow for that lag.
+
+Response shapes were verified against the live API with a read-only, shapes-only comparison: every route the library parses now returns the same key set and value types as live, with two deliberate exceptions. The legacy `/customers/devices/status` route returns the legacy camelCase shape (`batteries`, `devicesConnected`, `evChargers`, `loads`, `outlets`) while `/v1/customers/devices/status` returns the snake_case-only V1 shape.
+
+The simulator also seeds *realistic values* matched to a live account, not just shapes: net metering with a buyback rate, `primary_vehicle_brand` on the EVSE, `locationInformation` on monitors/most plugs (null on the offline plug), and `combinedVue: "None"` on monitors. It seeds one **offline** smart plug and reports the second monitor as **unavailable/offline**, so the offline branches are exercised: `offline_since` is rendered as the prose form (`"since Dec 1, 2026, 7:00 AM"`) in the legacy `devicesConnected` and the V1 `devices_connected` list, and as ISO 8601 in the V1 `outlets`/`evses`/`monitors` lists — matching how live reports each. Offline devices report `usage: null` with `percentage: 0.0`, and their timeseries points carry `attribute: "MISSING"`.
+
+Two intentional extras remain: the simulator seeds an *active* EV charging session (`/v1/customers/evse/control`) and a *configured* solar window (excess-generation), whereas a given live account may be idle/unconfigured on both. Remaining differences from any single live account are account-data dependent (fields that are null there but populated elsewhere, e.g. `next_event`, site data) or stem from the simulator not modeling a nested second Vue monitor under the root monitor's channels.
+
+### Known limitations & future work
+
+- **Nested Vue monitor (to add).** The live comparison account nests a second
+  Vue monitor under the root monitor's Mains channel (a monitor-in-monitor
+  topology). The simulator has no nested Vue, so its nested channels are always
+  plugs / the EVSE — they carry a `sub_type` (`"Smart Outlet"`/`"EV Charger"`)
+  and a null `parent_channel_id`, whereas live's nested *monitor* channel
+  carries `sub_type: null` and `parent_channel_id: "Mains"`. Seeding a Vue
+  parented under the root's Mains channel (with its own `Mains*` channels and
+  the EVSE/plugs nested under it) would close the remaining
+  `/v1/customers/devices/channels` shape differences and exercise the
+  library's multi-level hierarchy parsing one level deeper.
+- **Vehicle routes are intentionally absent.** Emporia discontinued the
+  SmartCar EV integration in Feb 2024, so the vehicle API surface is
+  legacy-only and is not modeled by the simulator (see the vehicle deprecation
+  note in [api_docs.md](../api_docs.md)).
+
 ### Manipulating mock state
 
 The simulator-only endpoint `PUT /simulator/device/{deviceGid}/channel/{channelNum}/usage` lets you inject usage values so you can test how your code reacts to specific readings:
@@ -128,8 +153,8 @@ requests.put(
 
 ## What it covers
 
-- V1 endpoints (the priority): `/v1/customers/devices`, `/v1/customers/sites`, `/v1/customers/devices/usages`, `/v1/customers/devices/usage-timeseries`, `/v1/customers/devices/status`, EV charger control, device status streams
-- Legacy endpoints: `/customers`, `/customers/devices`, `/AppAPI`, outlet/charger control — still present for backward compatibility, but new work should target the V1 endpoints
+- V1 endpoints (the priority): `/v1/customers/devices`, `/v1/customers/sites`, `/v1/customers/devices/usages`, `/v1/customers/devices/usage-timeseries`, `/v1/customers/devices/status`, `/v1/devices/evses`, `/v1/devices/outlets`, EV charger control, excess-solar and peak-demand config, device status streams
+- Legacy endpoints: `/customers`, `/customers/devices`, `/customers/devices/status` (legacy camelCase shape), `/AppAPI` (device-list usages, chart usage, current-month peak demand), outlet/charger control — still present for backward compatibility, but new work should target the V1 endpoints
 - Simulator-only helper endpoints (not part of the real API) for manipulating mock state, e.g. setting a channel's usage:
 
   ```

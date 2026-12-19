@@ -346,3 +346,62 @@ def test_parse_device_status_human_readable_offline_since() -> None:
     assert _parse_offline_since("2026-01-01T00:00:00Z") == datetime.datetime(
         2026, 1, 1, tzinfo=datetime.timezone.utc
     )
+
+
+def test_vue_device_legacy_prose_offline_since() -> None:
+    """The /customers/devices payload sends prose offlineSince, not ISO.
+
+    Live emits "since Feb 23, 2025, 6:21 PM" here; the parser must produce a
+    real datetime rather than silently falling back to datetime.min.
+    """
+    dev = VueDevice().from_json_dictionary(
+        {
+            "deviceGid": 7466,
+            "timeZone": "America/New_York",
+            "deviceConnected": {
+                "connected": False,
+                "offlineSince": "since Feb 23, 2025, 6:21 PM",
+            },
+        }
+    )
+    assert dev.device_gid == 7466
+    assert dev.connected is False
+    # Prose form parses to a real timestamp (not datetime.min) and is made
+    # timezone-aware from the device's time zone (EST, -5h in February).
+    assert dev.offline_since != datetime.datetime.min
+    assert (dev.offline_since.year, dev.offline_since.month, dev.offline_since.day) == (
+        2025,
+        2,
+        23,
+    )
+    assert (dev.offline_since.hour, dev.offline_since.minute) == (18, 21)
+    assert dev.offline_since.utcoffset() == datetime.timedelta(hours=-5)
+
+
+def test_vue_device_legacy_iso_offline_since_still_parses() -> None:
+    """ISO offlineSince on the devices payload still parses unchanged."""
+    dev = VueDevice().from_json_dictionary(
+        {
+            "deviceGid": 1001,
+            "deviceConnected": {
+                "connected": True,
+                "offlineSince": "2026-01-01T00:00:00Z",
+            },
+        }
+    )
+    assert dev.offline_since == datetime.datetime(
+        2026, 1, 1, tzinfo=datetime.timezone.utc
+    )
+
+
+def test_outlet_device_prose_offline_since_does_not_crash() -> None:
+    """OutletDevice shares the offline parser; prose must not raise ParserError."""
+    outlet = OutletDevice().from_json_dictionary(
+        {
+            "deviceGid": 1003,
+            "connected": False,
+            "offlineSince": "since Dec 1, 2026, 12:00 PM",
+        }
+    )
+    assert outlet.connected is False
+    assert outlet.offline_since == datetime.datetime(2026, 12, 1, 12, 0)

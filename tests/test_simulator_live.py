@@ -69,6 +69,32 @@ def test_login_and_devices_over_live_http(simulator_url: str) -> None:
     assert any(d.device_type == "MONITOR" for d in devices)
 
 
+def test_legacy_devices_prose_offline_since(simulator_url: str) -> None:
+    """End-to-end: the simulator's prose offlineSince parses to a real datetime.
+
+    Live /customers/devices sends offlineSince as "since Dec 1, 2026, 7:00 AM"
+    style prose; the library must not silently fall back to datetime.min.
+    """
+    import datetime
+
+    vue = PyEmVue()
+    assert vue.login_simulator(host=simulator_url) is True
+    devices = {d.device_gid: d for d in vue.get_devices()}
+
+    # plug3 (gid 1003) is seeded offline at 2026-12-01 12:00 UTC; the
+    # simulator renders it in the account zone (America/New_York, EST)
+    offline = devices[1003]
+    assert offline.connected is False
+    assert offline.offline_since != datetime.datetime.min
+    assert offline.offline_since.date() == datetime.date(2026, 12, 1)
+    assert offline.offline_since.hour == 7
+
+    # plug1 (gid 1001) is online and keeps the default sentinel
+    online = devices[1001]
+    assert online.connected is True
+    assert online.offline_since == datetime.datetime.min
+
+
 def test_outlet_toggle_over_live_http(simulator_url: str) -> None:
     vue = PyEmVue()
     assert vue.login_simulator(host=simulator_url) is True

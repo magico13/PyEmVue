@@ -114,7 +114,16 @@ def test_null_energy_is_missing_not_zero(client: TestClient) -> None:
     assert response.status_code == 200
     channels = response.json()["device_usage_series"][0]["channel_usage_series"]
     mains = next(c for c in channels if c["channel_id"] == "Mains")
-    assert mains["usages"] == [{"value": None, "attribute": "MISSING"}] * 3
+    # Live usage points carry the full key set even when the value is missing
+    assert mains["usages"] == [
+        {
+            "value": None,
+            "attribute": "MISSING",
+            "percentage": 0.0,
+            "raw_usage": None,
+            "included_in_total_usage": None,
+        }
+    ] * 3
 
 
 def test_existing_instant_usage_route_remains_unchanged(client: TestClient) -> None:

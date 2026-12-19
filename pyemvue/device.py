@@ -8,6 +8,19 @@ from dateutil import tz
 
 from pyemvue.enums import UsageAttribute
 
+# combinedVue arrives as a JSON string: the legacy API sends "None" and V1
+# sends "NONE" when the device is not combined with another Vue. bool() on
+# those strings would be True, so compare against the unset vocabulary.
+_COMBINED_VUE_UNSET = {"", "none", "false"}
+
+
+def _parse_combined_vue(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in _COMBINED_VUE_UNSET
+
 
 class VueDevice(object):
     def __init__(
@@ -133,9 +146,9 @@ class VueDevice(object):
             self.load_gid = js["loadGid"]
 
         if "combined_vue" in js:
-            self.combined_vue = bool(js["combined_vue"])
+            self.combined_vue = _parse_combined_vue(js["combined_vue"])
         elif "combinedVue" in js:
-            self.combined_vue = bool(js["combinedVue"])
+            self.combined_vue = _parse_combined_vue(js["combinedVue"])
 
         if "primary_vue_device_id" in js:
             self.primary_vue_device_id = js["primary_vue_device_id"]
@@ -221,11 +234,12 @@ class VueDevice(object):
             con = js["deviceConnected"]
             if "connected" in con:
                 self.connected = con["connected"]
-            try:
-                if "offlineSince" in con and con["offlineSince"]:
-                    self.offline_since = parse(con["offlineSince"])
-            except:
-                self.offline_since = datetime.datetime.min
+            if con.get("offlineSince"):
+                # The legacy devices payload carries the prose form live
+                # emits ("since Feb 23, 2025, 6:21 PM"), not ISO 8601
+                self.offline_since = _parse_offline_since(
+                    con["offlineSince"], self.time_zone or None
+                )
         return self
 
     def populate_location_properties_from_json(self, js: "dict[str, Any]"):
@@ -654,7 +668,7 @@ class OutletDevice(object):
             self.connected = bool(js["connected"])
         offline = js.get("offline_since") or js.get("offlineSince")
         if offline:
-            self.offline_since = parse(offline)
+            self.offline_since = _parse_offline_since(offline)
         changed = js.get("connected_changed_time") or js.get("connectedChangedTime")
         if changed:
             self.connected_changed_time = parse(changed)
@@ -1844,9 +1858,10 @@ def link_v1_devices(
 def _parse_offline_since(
     value: str, time_zone: Optional[str] = None
 ) -> datetime.datetime:
-    """Parse an offline_since value from either status payload shape.
+    """Parse an offline_since value from any live payload shape.
 
-    The outlets list uses ISO 8601; the devices_connected list uses a
+    The outlets list and V1 status use ISO 8601; the legacy status
+    devices_connected list and the /customers/devices payload use a
     human-readable form like "since May 10, 2026, 8:36 PM" with no
     timezone. When the device's time_zone is known, the prose form is
     interpreted in that zone so the result is timezone-aware.
