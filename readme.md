@@ -2,9 +2,13 @@
 
 A Python Library for reading data from the Emporia Vue energy monitoring system.
 
+Requires Python 3.11 or newer.
+
 The library can be invoked directly to pull back some basic info. On first login with `token_storage_file='keys.json'`, your access tokens are saved to `keys.json` and automatically refreshed on subsequent runs (or you can pre-populate `keys.json` with your email and password):
 
 The backing API documentation can be [accessed here](https://github.com/magico13/PyEmVue/blob/master/api_docs.md)
+
+A local [simulator](docs/simulator.md) of the Emporia cloud API is included for testing without a physical monitor.
 
 keys.json
 
@@ -16,76 +20,6 @@ keys.json
 ```
 
 ## Usage
-
-### Typical Example - Getting Recent Usage
-This example prints out the device list and energy usage over the last minute.
-```python
-#!/usr/bin/python3
-
-import pyemvue
-from pyemvue.enums import Scale, Unit
-
-def print_recursive(usage_dict, info, depth=0):
-    for gid, device in usage_dict.items():
-        for channelnum, channel in device.channels.items():
-            name = channel.name
-            if name == 'Main':
-                name = info[gid].device_name
-            print('-'*depth, f'{gid} {channelnum} {name} {channel.usage} kwh')
-            if channel.nested_devices:
-                print_recursive(channel.nested_devices, info, depth+1)
-
-vue = pyemvue.PyEmVue()
-vue.login(username='put_username_here', password='put_password_here', token_storage_file='keys.json')
-
-devices = vue.get_devices()
-device_gids = []
-device_info = {}
-for device in devices:
-    if not device.device_gid in device_gids:
-        device_gids.append(device.device_gid)
-        device_info[device.device_gid] = device
-    else:
-        device_info[device.device_gid].channels += device.channels
-
-device_usage_dict = vue.get_device_list_usage(deviceGids=device_gids, instant=None, scale=Scale.MINUTE.value, unit=Unit.KWH.value)
-print('device_gid channel_num name usage unit')
-print_recursive(device_usage_dict, device_info)
-```
-
-This will print out something like:
-```
-device_gid channel_num name usage unit
- 1234 1,2,3 Home 0.018625023078918456 kwh
-- 2345 1,2,3 Furnace 0.0 kwh
-- 2346 1,2,3 EV 0.0 kwh
- 1234 1 Oven 0.0 kwh
- 1234 2 Dryer 0.0 kwh
- 1234 3 Water Heater 0.0 kwh
- 1234 4 Kitchen 1 0.0 kwh
-- 3456 1,2,3 Washer 2.0127220576742082e-06 kwh
- 1234 5 Living Room 0.00031066492724719774 kwh
-- 123456 1,2,3 myplug None kwh
-- 123457 1,2,3 Tree None kwh
-- 123458 1,2,3 Kitchen Counter 5.368702827258442e-05 kwh
- 1234 6 Bar Area 0.0020457032945421006 kwh
- 1234 7 Kitchen 2 0.0 kwh
- 1234 8 Dishwasher 0.0002561144436730279 kwh
- 1234 9 Bathroom Heater 0.0 kwh
- 1234 10 Microwave 0.0 kwh
- 1234 11 AC 0.0 kwh
- 1234 12 Basement 0.0011743871887920825 kwh
-- 123459 1,2,3 Dehumidifier 0.005342410305036585 kwh
- 1234 13 Deck 0.0 kwh
- 1234 14 Front Room 0.0027938466452995143 kwh
-- 123450 1,2,3 Library 0.0001436362373061446 kwh
- 1234 15 Office 0.004370743334687561 kwh
-- 123451 1,2,3 Network 0.001209796911216301 kwh
-- 123452 1,2,3 Bedroom Fan None kwh
- 1234 16 Garage 0.0005456661001841227 kwh
- 1234 Balance Balance 0.00037836666266123273 kwh
-```
-
 
 ### Log in with username/password
 
@@ -114,35 +48,11 @@ vue.login(id_token=data['id_token'],
     token_storage_file='keys.json')
 ```
 
-### Get customer details
 
-```python
-from pyemvue import PyEmVue
+### V1 API (recommended)
 
-vue = PyEmVue()
-vue.login(id_token='id_token',
-    access_token='access_token',
-    refresh_token='refresh_token')
-
-customer = vue.get_customer_details()
-```
-
-Returns a Customer object with email address, name, customer_gid, and creation date
-
-### Get devices
-
-```python
-from pyemvue import PyEmVue
-
-vue = PyEmVue()
-vue.login(id_token='id_token',
-    access_token='access_token',
-    refresh_token='refresh_token')
-
-devices = vue.get_devices()
-```
-
-Returns a list of VueDevices with device information, including device_gid and list of VueDeviceChannels associated with the device. VueDeviceChannels are passed to other methods to get information for the specific channel.
+> [!NOTE]
+> New code should use the V1 API. Legacy AppAPI endpoints are documented in the following section for backward compatibility.
 
 ### Get devices (V1 API)
 
@@ -181,41 +91,6 @@ for site in sites:
 
 Returns a list of `VueSite` objects from `/v1/customers/sites`, representing configured customer locations, timezone, utility rate schedules, and associated device IDs.
 
-### Get additional device properties
-
-```python
-from pyemvue import PyEmVue
-
-vue = PyEmVue()
-vue.login(id_token='id_token',
-    access_token='access_token',
-    refresh_token='refresh_token')
-
-device1 = vue.get_devices()[0]
-print(device1.device_name) # prints ""
-device1 = vue.populate_device_properties(device1)
-print(device1.device_name) # prints "Home"
-```
-
-Updates and returns the passed VueDevice with additional information about the device such as the device name (as set in the app), zip code, timezone, electricity costs, etc.
-
-#### Arguments
-
-- **device**: A VueDevice as returned by `get_devices`. Will be updated and returned.
-
-### Get usages for devices
-
-`See Typical Example above.`
-
-Gets the usage for the given devices (specified by device_gid) over the provided time scale. May need to scale it manually to convert it to a rate, eg for 1 second data `kilowatt={usage in kwh/s}*3600s/1h` or for 1 minute data `kilowatt={usage in kwh/m}*60m/1h`.
-
-#### Arguments
-
-- **deviceGids**: A list of device_gid values pulled from get_devices() or a single device_gid.
-- **instant**: What instant of time to check, will default to now if None.
-- **scale**: The time scale to check the usage over.
-- **unit**: The unit of measurement.
-
 ### Get usages for devices (V1 multi-device batch)
 
 ```python
@@ -249,50 +124,21 @@ vue = PyEmVue()
 vue.login(username='you@email.com', password='password')
 
 # Query instantaneous line voltage for split-phase services
-voltages = vue.get_device_list_usage(
-    deviceGids=[1234],
+voltages = vue.get_device_list_usage_v1(
+    device_gids=[1234],
     instant=None,
-    scale=Scale.SECOND.value,
-    unit=Unit.VOLTS.value
+    scale=Scale.SECOND,
+    energy_unit=Unit.VOLTS
 )
 
 device = voltages[1234]
-print(f"Mains A: {device.channels['Mains_A'].usage} V")
-print(f"Mains B: {device.channels['Mains_B'].usage} V")
+print(f"Mains A: {device.channels_by_id['Mains_A'].usage} V")
+print(f"Mains B: {device.channels_by_id['Mains_B'].usage} V")
 ```
 
-Returns instantaneous voltage readings using `Unit.VOLTS = "Voltage"`. On North American split-phase panels, `Mains_A` and `Mains_B` provide individual leg voltages (~120V) and combined line-to-line 240V circuits. On 3-phase installations (e.g. European/Australian 230V/400V wye or commercial delta), `Mains_A`, `Mains_B`, and `Mains_C` provide individual phase voltages.
+Returns instantaneous voltage readings using `Unit.VOLTS`. On North American split-phase panels, `Mains_A` and `Mains_B` provide individual leg voltages (~120V) and combined line-to-line 240V circuits. On 3-phase installations (e.g. European/Australian 230V/400V wye or commercial delta), `Mains_A`, `Mains_B`, and `Mains_C` provide individual phase voltages.
 
-### Get usage over time
-
-```python
-import datetime
-from pyemvue import PyEmVue
-from pyemvue.enums import Scale, Unit
-
-vue = PyEmVue()
-vue.login(id_token='id_token',
-    access_token='access_token',
-    refresh_token='refresh_token')
-
-devices = vue.get_devices()
-
-usage_over_time, start_time = vue.get_chart_usage(devices[0].channels[0], datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7), datetime.datetime.now(datetime.timezone.utc), scale=Scale.DAY.value, unit=Unit.KWH.value)
-
-print('Usage for the last seven days starting', start_time.isoformat())
-for usage in usage_over_time:
-    print(usage, 'kwh')
-```
-
-Gets the usage in the scale and unit provided over the given time range. Returns a tuple with the first element the usage list and the second the datetime that the range starts.
-
-#### Arguments
-
-- **channel**: A VueDeviceChannel object, typically pulled from a VueDevice.
-- **start**: The start time for the time period. Defaults to now if None.
-- **end**: The end time for the time period. Default to now if None.
-- **scale**: The time scale to check the usage over.
-- **unit**: The unit of measurement.
+Only monitors that report voltage appear in the response, and the aggregate `Mains` channel may be `None` even when the individual legs have values — guard with `if channel is not None and channel.usage is not None:` before using readings.
 
 ### Get usage timeseries (V1 API)
 
@@ -451,6 +297,178 @@ vue.set_peak_demand_config(
 
 Queries `GET /AppAPI?apiMethod=getCurrentMonthPeakDemand`, `GET /v1/customers/peak-demand`, and `GET`/`POST /v1/customers/energy-monitor/peak-demand`.
 
+
+### Legacy API (AppAPI)
+
+> [!NOTE]
+> These endpoints are kept for backward compatibility; prefer the V1 API above.
+
+### Typical Example - Getting Recent Usage
+This example prints out the device list and energy usage over the last minute.
+```python
+#!/usr/bin/python3
+
+import pyemvue
+from pyemvue.enums import Scale, Unit
+
+def print_recursive(usage_dict, info, depth=0):
+    for gid, device in usage_dict.items():
+        for channelnum, channel in device.channels.items():
+            name = channel.name
+            if name == 'Main':
+                name = info[gid].device_name
+            print('-'*depth, f'{gid} {channelnum} {name} {channel.usage} kwh')
+            if channel.nested_devices:
+                print_recursive(channel.nested_devices, info, depth+1)
+
+vue = pyemvue.PyEmVue()
+vue.login(username='put_username_here', password='put_password_here', token_storage_file='keys.json')
+
+devices = vue.get_devices()
+device_gids = []
+device_info = {}
+for device in devices:
+    if not device.device_gid in device_gids:
+        device_gids.append(device.device_gid)
+        device_info[device.device_gid] = device
+    else:
+        device_info[device.device_gid].channels += device.channels
+
+device_usage_dict = vue.get_device_list_usage(deviceGids=device_gids, instant=None, scale=Scale.MINUTE.value, unit=Unit.KWH.value)
+print('device_gid channel_num name usage unit')
+print_recursive(device_usage_dict, device_info)
+```
+
+This will print out something like:
+```
+device_gid channel_num name usage unit
+ 1234 1,2,3 Home 0.018625023078918456 kwh
+- 2345 1,2,3 Furnace 0.0 kwh
+- 2346 1,2,3 EV 0.0 kwh
+ 1234 1 Oven 0.0 kwh
+ 1234 2 Dryer 0.0 kwh
+ 1234 3 Water Heater 0.0 kwh
+ 1234 4 Kitchen 1 0.0 kwh
+- 3456 1,2,3 Washer 2.0127220576742082e-06 kwh
+ 1234 5 Living Room 0.00031066492724719774 kwh
+- 123456 1,2,3 myplug None kwh
+- 123457 1,2,3 Tree None kwh
+- 123458 1,2,3 Kitchen Counter 5.368702827258442e-05 kwh
+ 1234 6 Bar Area 0.0020457032945421006 kwh
+ 1234 7 Kitchen 2 0.0 kwh
+ 1234 8 Dishwasher 0.0002561144436730279 kwh
+ 1234 9 Bathroom Heater 0.0 kwh
+ 1234 10 Microwave 0.0 kwh
+ 1234 11 AC 0.0 kwh
+ 1234 12 Basement 0.0011743871887920825 kwh
+- 123459 1,2,3 Dehumidifier 0.005342410305036585 kwh
+ 1234 13 Deck 0.0 kwh
+ 1234 14 Front Room 0.0027938466452995143 kwh
+- 123450 1,2,3 Library 0.0001436362373061446 kwh
+ 1234 15 Office 0.004370743334687561 kwh
+- 123451 1,2,3 Network 0.001209796911216301 kwh
+- 123452 1,2,3 Bedroom Fan None kwh
+ 1234 16 Garage 0.0005456661001841227 kwh
+ 1234 Balance Balance 0.00037836666266123273 kwh
+```
+
+
+### Get customer details
+
+```python
+from pyemvue import PyEmVue
+
+vue = PyEmVue()
+vue.login(id_token='id_token',
+    access_token='access_token',
+    refresh_token='refresh_token')
+
+customer = vue.get_customer_details()
+```
+
+Returns a Customer object with email address, name, customer_gid, and creation date
+
+### Get devices
+
+```python
+from pyemvue import PyEmVue
+
+vue = PyEmVue()
+vue.login(id_token='id_token',
+    access_token='access_token',
+    refresh_token='refresh_token')
+
+devices = vue.get_devices()
+```
+
+Returns a list of VueDevices with device information, including device_gid and list of VueDeviceChannels associated with the device. VueDeviceChannels are passed to other methods to get information for the specific channel.
+
+### Get additional device properties
+
+```python
+from pyemvue import PyEmVue
+
+vue = PyEmVue()
+vue.login(id_token='id_token',
+    access_token='access_token',
+    refresh_token='refresh_token')
+
+device1 = vue.get_devices()[0]
+print(device1.device_name) # prints ""
+device1 = vue.populate_device_properties(device1)
+print(device1.device_name) # prints "Home"
+```
+
+Updates and returns the passed VueDevice with additional information about the device such as the device name (as set in the app), zip code, timezone, electricity costs, etc.
+
+#### Arguments
+
+- **device**: A VueDevice as returned by `get_devices`. Will be updated and returned.
+
+### Get usages for devices
+
+`See Typical Example above.`
+
+Gets the usage for the given devices (specified by device_gid) over the provided time scale. May need to scale it manually to convert it to a rate, eg for 1 second data `kilowatt={usage in kwh/s}*3600s/1h` or for 1 minute data `kilowatt={usage in kwh/m}*60m/1h`.
+
+#### Arguments
+
+- **deviceGids**: A list of device_gid values pulled from get_devices() or a single device_gid.
+- **instant**: What instant of time to check, will default to now if None.
+- **scale**: The time scale to check the usage over.
+- **unit**: The unit of measurement.
+
+### Get usage over time
+
+```python
+import datetime
+from pyemvue import PyEmVue
+from pyemvue.enums import Scale, Unit
+
+vue = PyEmVue()
+vue.login(id_token='id_token',
+    access_token='access_token',
+    refresh_token='refresh_token')
+
+devices = vue.get_devices()
+
+usage_over_time, start_time = vue.get_chart_usage(devices[0].channels[0], datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7), datetime.datetime.now(datetime.timezone.utc), scale=Scale.DAY.value, unit=Unit.KWH.value)
+
+print('Usage for the last seven days starting', start_time.isoformat())
+for usage in usage_over_time:
+    print(usage, 'kwh')
+```
+
+Gets the usage in the scale and unit provided over the given time range. Returns a tuple with the first element the usage list and the second the datetime that the range starts.
+
+#### Arguments
+
+- **channel**: A VueDeviceChannel object, typically pulled from a VueDevice.
+- **start**: The start time for the time period. Defaults to now if None.
+- **end**: The end time for the time period. Default to now if None.
+- **scale**: The time scale to check the usage over.
+- **unit**: The unit of measurement.
+
 ### Get Vehicles and Status (including battery charge level).
 Note: this call may take an extended amount of time depending on the vehicle, and may "wake" the vehicle to check status - be mindful of call volume, and aware of 10 second timeout that will hit if the vehicle doesn't reply in time (future may want to increase that).
 
@@ -515,6 +533,35 @@ asyncio.run(main())
 ```
 
 The async client uses non-blocking HTTP for Cognito login, token refresh, device discovery, status, outlet control, and usage reads. It returns the same device and usage models as the synchronous client, which remains available.
+
+### Real-time status stream
+
+Instead of polling `/customers/devices/status`, you can subscribe to Emporia's real-time Server-Sent Events (SSE) stream for push updates on device connectivity, EV charger state, and smart plug state. `EmporiaStreamClient` (from `pyemvue.stream`) handles authentication, token refresh on 401, and automatic reconnection with exponential backoff:
+
+```python
+import asyncio
+
+from pyemvue import PyEmVue, EmporiaStreamClient
+from pyemvue.stream import DeviceStatusDelta
+
+
+def on_status(delta: DeviceStatusDelta) -> None:
+    if delta.is_complete:
+        print(f"Initial snapshot: {len(delta.devices_connected)} devices connected")
+    elif delta.is_delta and delta.device_id:
+        print(f"{delta.device_id}: connected={delta.connected} outlet_on={delta.outlet_on}")
+
+
+vue = PyEmVue()
+vue.login(username='you@email.com', password='password', token_storage_file='keys.json')
+
+stream = EmporiaStreamClient(auth=vue)
+stream.add_listener(on_status)
+
+asyncio.run(stream.run())  # runs until cancelled or close() is called
+```
+
+Each event is delivered as a `DeviceStatusDelta` with normalized fields (`event_type`, `device_id`, `connected`, `charger_on`, `outlet_on`, charging details, and parsed `evses`/`outlets` lists). `DEVICE_STATUS.COMPLETE` events carry a full state snapshot; `DEVICE_STATUS.DELTA` events carry incremental updates. Use `await stream.listen()` instead of `run()` if you prefer to iterate over events yourself, and `await stream.close()` to stop cleanly. The stream accepts a `host` override, which is useful for testing against the [simulator](docs/simulator.md).
 
 ## Migration Guide (`v0.18.x` / `v0.19.x`)
 
