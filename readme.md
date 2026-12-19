@@ -485,8 +485,9 @@ for vehicle in vehicles:
 
 print('List of Vehicle Statuses')
 for vehicle in vehicles:
-    vehicleStatus = vue.get_vehicle_status(vehicle)
-    print(f'\t{vehicleStatus.vehicle_gid} {vehicleStatus.vehicle_state} - Charging: {vehicleStatus.charging_state} Battery level: {vehicleStatus.battery_level}')
+    vehicleStatus = vue.get_vehicle_status(vehicle.vehicle_gid)
+    if vehicleStatus:
+        print(f'\t{vehicleStatus.vehicle_gid} {vehicleStatus.vehicle_state} - Charging: {vehicleStatus.charging_state} Battery level: {vehicleStatus.battery_level}')
 ```
 
 ## Login performance (0.19.1)
@@ -561,7 +562,7 @@ stream.add_listener(on_status)
 asyncio.run(stream.run())  # runs until cancelled or close() is called
 ```
 
-Each event is delivered as a `DeviceStatusDelta` with normalized fields (`event_type`, `device_id`, `connected`, `charger_on`, `outlet_on`, charging details, and parsed `evses`/`outlets` lists). `DEVICE_STATUS.COMPLETE` events carry a full state snapshot; `DEVICE_STATUS.DELTA` events carry incremental updates. Use `await stream.listen()` instead of `run()` if you prefer to iterate over events yourself, and `await stream.close()` to stop cleanly. The stream accepts a `host` override, which is useful for testing against the [simulator](docs/simulator.md).
+Each event is delivered as a `DeviceStatusDelta` with normalized fields (`event_type`, `device_id`, `connected`, `charger_on`, `outlet_on`, charging details, and parsed `evses`/`outlets` lists). `DEVICE_STATUS.COMPLETE` events carry a full state snapshot; `DEVICE_STATUS.DELTA` events carry incremental updates. Use `async for delta in stream.listen():` instead of `run()` if you prefer to iterate over events yourself, and `await stream.close()` to stop cleanly. The stream accepts a `host` override, which is useful for testing against the [simulator](docs/simulator.md).
 
 ## Migration Guide (`v0.18.x` / `v0.19.x`)
 
