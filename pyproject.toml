@@ -10,7 +10,7 @@ authors = [
 ]
 description = "Unofficial library for interacting with the Emporia Vue energy monitor."
 readme = "readme.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 classifiers=[
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
@@ -48,7 +48,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py311"
 line-length = 88
 extend-exclude = [
     "pyemvue/__init__.py",
