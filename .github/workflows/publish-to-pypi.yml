@@ -36,12 +36,36 @@ jobs:
           name: python-package-distributions
           path: dist/
 
+    live-tests:
+      name: Live API tests (release gate)
+      # Read-only tests against the real Emporia API; runs only on tag pushes
+      # so a release cannot publish if the library no longer works against
+      # the live API. Secrets are only available on this repository.
+      if: github.repository == 'magico13/PyEmVue' && startsWith(github.ref, 'refs/tags/')
+      runs-on: ubuntu-latest
+      steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: python3 -m pip install -e ".[dev]"
+      - name: Run live read-only tests
+        env:
+          PYEMVUE_LIVE_TESTS: "1"
+          PYEMVUE_ID_TOKEN: ${{ secrets.EMPORIA_ID_TOKEN }}
+          PYEMVUE_ACCESS_TOKEN: ${{ secrets.EMPORIA_ACCESS_TOKEN }}
+          PYEMVUE_REFRESH_TOKEN: ${{ secrets.EMPORIA_REFRESH_TOKEN }}
+        run: python3 -m pytest -m live -v
+
     publish-to-pypi:
       name: >-
         Publish to PyPI
       if: github.repository == 'magico13/PyEmVue' && startsWith(github.ref, 'refs/tags/')  # only publish to PyPI on upstream tag pushes
       needs:
       - build
+      - live-tests
       runs-on: ubuntu-latest
       environment:
         name: pypi

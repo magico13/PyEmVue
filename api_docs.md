@@ -230,6 +230,8 @@ GET `/customers/devices/usages?device_gids=1234,2345&instant=2026-01-01T12:00:00
 
 `device_gids` is a comma-separated list. See [Units and scales](#units-and-scales) for accepted values.
 
+Note: the `/v1/customers/devices` response includes vehicle entries with `device_gid: 0`. The usages endpoint rejects gid 0 with HTTP 403, so filter out non-positive gids before batching.
+
 ### Response
 
 ```json

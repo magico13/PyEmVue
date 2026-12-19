@@ -47,6 +47,9 @@ minversion = "8.0"
 addopts = "-ra -q -p no:homeassistant"
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "live: read-only tests against the real Emporia API (requires credentials; see docs/live-tests.md)",
+]
 
 [tool.ruff]
 target-version = "py311"
